@@ -30,7 +30,7 @@ const TOOL_LIST = [
   ['text', 'Text', 'T', 'Type Tool (T): tap the canvas to add text. Tap existing text to edit it.'],
   ['shape', 'Shape', 'U', 'Shape Tools (U): drag to draw a shape layer.'],
   ['eyedrop', 'Picker', 'I', 'Eyedropper (I): tap to pick a color.'],
-  ['hand', 'Hand', 'H', 'Hand Tool (H): drag to pan. Pinch to zoom. Double-tap to fit.']
+  ['hand', 'Hand', 'H', 'Hand Tool (H): drag to move around the design. On a laptop you can also scroll, or hold Space and drag with any tool.']
 ];
 
 const Tools = {
@@ -98,12 +98,20 @@ view.addEventListener('pointercancel', e => { if (toolActive) cancelTool(); tool
 view.addEventListener('pointerleave', () => { if (!toolActive) { Tools.hover = null; markDirty(true); } });
 view.addEventListener('wheel', e => {
   e.preventDefault();
-  const p = localPt(e);
-  if (e.ctrlKey || e.metaKey || !e.shiftKey) {
-    const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
-    zoomAt(p, S.view.zoom * f);
-  } else { S.view.px -= e.deltaX; S.view.py -= e.deltaY; markDirty(true); }
+  const p = localPt(e), k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? view.clientHeight : 1;
+  const dx = e.deltaX * k, dy = e.deltaY * k;
+  if (e.ctrlKey || e.metaKey || e.altKey) {
+    // touchpad pinch arrives as ctrl+wheel; Ctrl/Alt + mouse wheel zooms like Photoshop
+    zoomAt(p, S.view.zoom * Math.exp(-dy * (e.ctrlKey && Math.abs(dy) < 50 ? 0.012 : 0.0025)));
+  } else if (e.shiftKey && !dx) { S.view.px -= dy; markDirty(true); }
+  else { S.view.px -= dx; S.view.py -= dy; markDirty(true); }
 }, { passive: false });
+/* hold Space to pan with any tool (Photoshop) */
+Tools.spacePan = false;
+const typing = () => /^(input|textarea|select)$/i.test((document.activeElement || {}).tagName || '');
+document.addEventListener('keydown', e => { if (e.code === 'Space' && !typing() && S.doc) { e.preventDefault(); if (!Tools.spacePan) { Tools.spacePan = true; view.style.cursor = 'grab'; } } }, true);
+document.addEventListener('keyup', e => { if (e.code === 'Space') { Tools.spacePan = false; view.style.cursor = ''; } }, true);
+window.addEventListener('blur', () => { Tools.spacePan = false; view.style.cursor = ''; });
 function zoomAt(p, z) {
   z = clamp(z, 0.03, 32);
   const d = toDoc(p.x, p.y);
@@ -299,7 +307,8 @@ function handles(L) {
 
 function toolDown(sp, p, e) {
   const t = S.tool, D = Tools;
-  if (e.button === 1 || t === 'hand') { D.drag = { kind: 'pan', sx: sp.x, sy: sp.y, px: S.view.px, py: S.view.py }; return; }
+  const panDrag = () => { D.drag = { kind: 'pan', sx: sp.x, sy: sp.y, px: S.view.px, py: S.view.py }; view.style.cursor = 'grabbing'; };
+  if (e.button === 1 || t === 'hand' || Tools.spacePan) { panDrag(); return; }
   if (t === 'move') {
     const h = hitHandle(sp);
     let L = curLayer();
@@ -309,6 +318,8 @@ function toolDown(sp, p, e) {
       D.drag = { kind: h.k, L, cx: c.x, cy: c.y, d0: Math.hypot(sp.x - c.x, sp.y - c.y), sx: L.sx, sy: L.sy, rot: L.rot, a0: Math.atan2(sp.y - c.y, sp.x - c.x), p0: p, x: L.x, y: L.y };
       return;
     }
+    // dragging on the empty area around the design moves the view
+    if (p.x < 0 || p.y < 0 || p.x > S.doc.w || p.y > S.doc.h) { panDrag(); return; }
     if (S.opt.move.auto) {
       const hit = hitLayer(p.x, p.y);
       if (hit && hit !== L) { S.doc.selId = hit.id; S.editMask = false; L = hit; UI.refreshAll(); }
@@ -442,6 +453,7 @@ function toolUp(sp, p, e) {
   const D = Tools, d = D.drag;
   if (stroke) { endStroke(); return; }
   D.drag = null; D.guides = [];
+  if (d && d.kind === 'pan') view.style.cursor = Tools.spacePan ? 'grab' : '';
   if (!d) return;
   if (d.kind === 'move' || d.kind === 'scale' || d.kind === 'rot' || d.kind === 'sx' || d.kind === 'sy') { UI.refreshAll(); scheduleAutosave(); return; }
   if (d.kind === 'marquee') {

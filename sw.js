@@ -1,5 +1,5 @@
 /* Prelinify offline cache */
-const CACHE = 'prelinify-v9';
+const CACHE = 'prelinify-v10';
 const FILES = ['./', './index.html', './core.js', './tools.js', './panels.js', './main.js', './cutout.js', './fontlib.js', './fonts/Outfit-Regular.ttf', './fonts/Outfit-Bold.ttf', './manifest.webmanifest', './icon-192.png', './icon-512.png', './fonts/YoungSerif-Regular.ttf', './fonts/InstrumentSans-Regular.ttf', './fonts/InstrumentSans-Bold.ttf'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });

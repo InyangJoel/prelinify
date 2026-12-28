@@ -71,6 +71,10 @@ $('swapSw').onclick = e => { e.stopPropagation(); [S.fg, S.bg] = [S.bg, S.fg]; U
 $('fgSw').onclick = () => openColor(S.fg, c => { S.fg = c; UI.renderSwatches(); }, 'Foreground color');
 $('bgSw').onclick = () => openColor(S.bg, c => { S.bg = c; UI.renderSwatches(); }, 'Background color');
 $('undoBtn').onclick = undo; $('redoBtn').onclick = redo;
+{ const mid = () => ({ x: view.clientWidth / 2, y: view.clientHeight / 2 });
+  $('zIn').onclick = () => zoomAt(mid(), S.view.zoom * 1.25);
+  $('zOut').onclick = () => zoomAt(mid(), S.view.zoom / 1.25);
+  $('zoomTag').onclick = () => fitView(); }
 $('layersBtn').onclick = () => { if (sheetKind === 'layers') UI.closeSheet(); else UI.openLayers(); };
 $('adjBtn').onclick = () => { if (sheetKind === 'adjust') UI.closeSheet(); else Adjust.openList(); };
 $('menuBtn').onclick = () => UI.openMenu();
@@ -652,7 +656,7 @@ UI.openHelp = () => UI.openSheet('Shortcuts & Photoshop names', b => {
     ['Type', 'T', ''], ['Shapes', 'U', ''], ['Eyedropper', 'I', ''], ['Hand', 'H', 'Two fingers also pan and zoom'],
     ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z', ''], ['Select all / Deselect', 'Ctrl+A / Ctrl+D', ''], ['Inverse selection', 'Ctrl+Shift+I', ''],
     ['Layer via copy', 'Ctrl+J', ''], ['Merge down / visible', 'Ctrl+E / Ctrl+Shift+E', ''], ['Invert colors', 'Ctrl+I', ''], ['Desaturate', 'Ctrl+Shift+U', ''],
-    ['Swap colors / Default colors', 'X / D', ''], ['Save project', 'Ctrl+S', ''], ['Fit on screen', 'Ctrl+0', 'or double-tap with Hand/Move']
+    ['Swap colors / Default colors', 'X / D', ''], ['Save project', 'Ctrl+S', ''], ['Fit on screen', 'Ctrl+0', 'or tap the zoom % button'], ['Move around when zoomed', 'Scroll / Space + drag', 'Two-finger drag on phones'], ['Zoom', 'Ctrl + scroll / pinch', '+ and − buttons too']
   ];
   b.innerHTML = `<p class="hint">Tools use Photoshop's names and shortcuts, so what you learn here carries over.</p>` +
     rows.map(r => `<div style="display:flex;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)"><div style="flex:1">${r[0]}<div class="hint" style="margin:0">${r[2]}</div></div><b style="font-size:12px">${r[1]}</b></div>`).join('') +
