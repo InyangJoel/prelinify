@@ -641,7 +641,12 @@ function fillSelection(color) {
   const c = editRaster(L), x = c.getContext('2d');
   const s = layerSize(L);
   const f = mkCanvas(S.doc.w, S.doc.h), fx = f.getContext('2d');
-  fx.fillStyle = color; fx.fillRect(0, 0, S.doc.w, S.doc.h);
+  if (S.fgGrad && color === S.fg) {
+    // gradient across the selection (or the whole design)
+    let bx = { x: 0, y: 0, w: S.doc.w, h: S.doc.h };
+    if (S.sel) { const d = S.sel.getContext('2d').getImageData(0, 0, S.doc.w, S.doc.h).data; let a = S.doc.w, b2 = S.doc.h, c2 = -1, e2 = -1; for (let y = 0; y < S.doc.h; y += 2) for (let x2 = 0; x2 < S.doc.w; x2 += 2) if (d[(y * S.doc.w + x2) * 4 + 3] > 10) { if (x2 < a) a = x2; if (x2 > c2) c2 = x2; if (y < b2) b2 = y; if (y > e2) e2 = y; } if (c2 >= a) bx = { x: a, y: b2, w: c2 - a + 2, h: e2 - b2 + 2 }; }
+    fx.save(); fx.translate(bx.x + bx.w / 2, bx.y + bx.h / 2); fx.fillStyle = makeGrad(fx, S.fgGrad, bx.w, bx.h); fx.fillRect(-bx.w / 2, -bx.h / 2, bx.w, bx.h); fx.restore();
+  } else { fx.fillStyle = color; fx.fillRect(0, 0, S.doc.w, S.doc.h); }
   if (S.sel) { fx.globalCompositeOperation = 'destination-in'; fx.drawImage(S.sel, 0, 0); }
   x.save();
   x.setTransform(new DOMMatrix().translateSelf(s.w / 2, s.h / 2).multiplySelf(layerMatrix(L).inverse()));
@@ -707,8 +712,19 @@ function doFill(p) {
   const fillC = mkCanvas(W, H), fx = fillC.getContext('2d');
   const id = fx.createImageData(W, H), o = id.data;
   const { r, g, b } = hexToRgb(S.fg);
-  for (let i = 0; i < W * H; i++) if (mask[i]) { o[i * 4] = r; o[i * 4 + 1] = g; o[i * 4 + 2] = b; o[i * 4 + 3] = 255; }
+  let x0 = W, y0 = H, x1 = 0, y1 = 0;
+  for (let i = 0; i < W * H; i++) if (mask[i]) {
+    o[i * 4] = r; o[i * 4 + 1] = g; o[i * 4 + 2] = b; o[i * 4 + 3] = 255;
+    const px = i % W, py = (i - px) / W; if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+  }
   fx.putImageData(id, 0, 0);
+  if (S.fgGrad && x1 >= x0) {
+    // gradient fill across the filled area
+    fx.save(); fx.globalCompositeOperation = 'source-in';
+    fx.translate((x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2);
+    fx.fillStyle = makeGrad(fx, S.fgGrad, x1 - x0 + 1, y1 - y0 + 1); fx.fillRect(-(x1 - x0 + 1) / 2, -(y1 - y0 + 1) / 2, x1 - x0 + 1, y1 - y0 + 1);
+    fx.restore();
+  }
   clipToSelection(fx, L);
   x.drawImage(fillC, 0, 0);
   markDirty();
@@ -732,7 +748,8 @@ function drawGradient(L, p0, p1) {
     let g;
     if (o.type === 'radial') g = x.createRadialGradient(a.x, a.y, 0, a.x, a.y, Math.hypot(b.x - a.x, b.y - a.y));
     else g = x.createLinearGradient(a.x, a.y, b.x, b.y);
-    if (o.mode === 'fgbg') { g.addColorStop(0, S.fg); g.addColorStop(1, S.bg); }
+    if (o.mode === 'custom' && S.fgGrad) [...S.fgGrad.stops].sort((a, b) => a.p - b.p).forEach(s => g.addColorStop(clamp(s.p, 0, 1), s.c));
+    else if (o.mode === 'fgbg' || o.mode === 'custom') { g.addColorStop(0, S.fg); g.addColorStop(1, S.bg); }
     else if (o.mode === 'fgclear') { g.addColorStop(0, S.fg); g.addColorStop(1, hexA(S.fg, 0)); }
     else if (o.mode === 'sunset') { ['#2b1055', '#7597de', '#ff7e5f', '#feb47b'].forEach((c, i) => g.addColorStop(i / 3, c)); }
     else if (o.mode === 'neon') { ['#ff00cc', '#3333ff', '#00e5ff'].forEach((c, i) => g.addColorStop(i / 2, c)); }

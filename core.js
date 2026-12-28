@@ -37,7 +37,7 @@ const S = {
     clone: { size: 40, hard: 0.6, opacity: 1 },
     dodge: { size: 50, mode: 'dodge', strength: 0.3 },
     fill: { tol: 32, contiguous: true, allLayers: false },
-    grad: { type: 'linear', mode: 'fgbg' },
+    grad: { type: 'linear', mode: 'custom' },
     select: { shape: 'rect', op: 'new' },
     shape: { kind: 'rect', fill: true, strokeW: 0 },
     text: { font: 'Anton', size: 120 },
@@ -168,10 +168,7 @@ function drawContent(ctx, L) {
     const lines = textLines(L);
     const ax = L.align === 'left' ? -s.w / 2 + L.outline + 2 : L.align === 'right' ? s.w / 2 - L.outline - 2 : 0;
     let fill = L.color;
-    if (L.grad) {
-      const g = ctx.createLinearGradient(0, -s.h / 2, 0, s.h / 2);
-      g.addColorStop(0, L.color); g.addColorStop(1, L.color2); fill = g;
-    }
+    if (L.grad) fill = makeGrad(ctx, layerGrad(L), s.w, s.h);
     lines.forEach((ln, i) => {
       const y = -s.h / 2 + L.outline + L.size * 0.95 + i * L.size * L.lh;
       if (L.outline > 0) {
@@ -190,9 +187,7 @@ function drawContent(ctx, L) {
     if (L.fillOn && L.kind !== 'line') {
       let f = L.fill;
       if (L.grad) {
-        const a = (L.gradAngle || 90) * DEG, r = Math.max(w, h) / 2;
-        const g = ctx.createLinearGradient(-Math.cos(a) * r, -Math.sin(a) * r, Math.cos(a) * r, Math.sin(a) * r);
-        g.addColorStop(0, L.fill); g.addColorStop(1, L.color2); f = g;
+        f = makeGrad(ctx, layerGrad(L), w, h);
       }
       ctx.fillStyle = f; ctx.fill();
     }
@@ -239,6 +234,39 @@ function shapePath(ctx, kind, x, y, w, h, L) {
     ctx.moveTo(x + w * 0.22, y + h * 0.76); ctx.lineTo(x + w * 0.16, y + h); ctx.lineTo(x + w * 0.42, y + h * 0.76);
   }
 }
+
+/* ---------- gradients: { type: 'linear'|'radial', angle (deg, 90 = top to bottom), stops: [{ c, p }] } ---------- */
+function makeGrad(ctx, g, w, h) {
+  let gr;
+  if (g.type === 'radial') gr = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.max(1, Math.hypot(w, h) / 2));
+  else {
+    const a = (g.angle ?? 90) * DEG, dx = Math.cos(a), dy = Math.sin(a), r = Math.max(1, Math.abs(w / 2 * dx) + Math.abs(h / 2 * dy));
+    gr = ctx.createLinearGradient(-dx * r, -dy * r, dx * r, dy * r);
+  }
+  [...g.stops].sort((a, b) => a.p - b.p).forEach(s => gr.addColorStop(clamp(s.p, 0, 1), s.c));
+  return gr;
+}
+/* a layer's gradient, including the older two-color format */
+function layerGrad(L) {
+  if (!L.grad) return null;
+  if (L.fillG && L.fillG.stops && L.fillG.stops.length > 1) return L.fillG;
+  const a = L.type === 'text' ? L.color : L.fill;
+  return { type: 'linear', angle: L.type === 'shape' ? (L.gradAngle || 90) : 90, stops: [{ c: a, p: 0 }, { c: L.color2 || '#ffffff', p: 1 }] };
+}
+const gradCss = g => {
+  const st = [...g.stops].sort((a, b) => a.p - b.p).map(s => `${s.c} ${Math.round(s.p * 100)}%`).join(',');
+  return g.type === 'radial' ? `radial-gradient(circle,${st})` : `linear-gradient(${(g.angle ?? 90) + 90}deg,${st})`;
+};
+const cloneGrad = g => g && { type: g.type, angle: g.angle, stops: g.stops.map(s => ({ c: s.c, p: s.p })) };
+/* set a text or shape layer's fill from the picker: a hex color or a gradient */
+function setLayerFill(L, v) {
+  if (typeof v === 'string') { L.grad = false; if (L.type === 'text') L.color = v; else L.fill = v; return; }
+  const st = [...v.stops].sort((a, b) => a.p - b.p);
+  L.grad = true; L.fillG = cloneGrad(v);
+  if (L.type === 'text') L.color = st[0].c; else L.fill = st[0].c;
+  L.color2 = st[st.length - 1].c; if (L.type === 'shape') { L.gradAngle = v.angle ?? 90; L.fillOn = true; }
+}
+const layerFillCss = L => L.grad ? gradCss(layerGrad(L)) : (L.type === 'text' ? L.color : L.fill);
 
 /* ---------- compositing ---------- */
 let RS = 1;           // render scale (export at 2x etc.)

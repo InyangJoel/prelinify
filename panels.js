@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '17 (28 Dec 2026)';
+const APP_VERSION = '18 (28 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -67,9 +67,16 @@ UI.renderTop = () => {
   $('docname').innerHTML = `${esc(S.doc.name)}<small>${S.doc.w} × ${S.doc.h} px · ${S.doc.layers.length} layer${S.doc.layers.length > 1 ? 's' : ''}</small>`;
 };
 UI.updateUndo = () => { $('undoBtn').disabled = !S.history.length; $('redoBtn').disabled = !S.future.length; };
-UI.renderSwatches = () => { $('fgSw').style.background = S.fg; $('bgSw').style.background = S.bg; };
+UI.renderSwatches = () => { $('fgSw').style.background = S.fgGrad ? gradCss(S.fgGrad) : S.fg; $('bgSw').style.background = S.bg; };
+/* one place to open the picker for a layer's fill (solid or gradient) */
+UI.pickLayerFill = (L, after) => openColor(L.type === 'text' ? L.color : L.fill,
+  c => { pushHistory('lf' + L.id); setLayerFill(L, c); markDirty(); after && after(); }, L.name + ' fill',
+  { grad: L.grad ? layerGrad(L) : null, onGradient: g => { pushHistory('lf' + L.id); setLayerFill(L, g); markDirty(); after && after(); } });
+UI.pickForeground = after => openColor(S.fg,
+  c => { S.fg = c; S.fgGrad = null; UI.renderSwatches(); after && after(); }, 'Foreground color',
+  { grad: S.fgGrad, onGradient: g => { S.fgGrad = g; S.fg = [...g.stops].sort((a, b) => a.p - b.p)[0].c; UI.renderSwatches(); after && after(); } });
 $('swapSw').onclick = e => { e.stopPropagation(); [S.fg, S.bg] = [S.bg, S.fg]; UI.renderSwatches(); };
-$('fgSw').onclick = () => openColor(S.fg, c => { S.fg = c; UI.renderSwatches(); }, 'Foreground color');
+$('fgSw').onclick = () => UI.pickForeground(() => UI.renderOpts());
 $('bgSw').onclick = () => openColor(S.bg, c => { S.bg = c; UI.renderSwatches(); }, 'Background color');
 $('undoBtn').onclick = undo; $('redoBtn').onclick = redo;
 { const mid = () => ({ x: view.clientWidth / 2, y: view.clientHeight / 2 });
@@ -117,8 +124,8 @@ UI.renderOpts = () => {
   const name = (TOOL_LIST.find(x => x[0] === t) || [, ''])[1];
   let h = `<span class="tname">${name}</span>`;
   const L = curLayer();
-  const lc = L && (t === 'move' || t === 'text') && !L.locked ? (L.type === 'text' ? L.color : L.type === 'shape' ? L.fill : null) : null;
-  if (t !== 'hand' && t !== 'crop') h += `<label>${lc ? 'Layer color' : 'Color'}<button class="cchip" id="optChip" data-act="pickColor" style="background:${lc || S.fg}" aria-label="Pick color"></button></label>`;
+  const lc = L && (t === 'move' || t === 'text') && !L.locked && (L.type === 'text' || L.type === 'shape') ? layerFillCss(L) : null;
+  if (t !== 'hand' && t !== 'crop') h += `<label>${lc ? 'Layer color' : 'Color'}<button class="cchip" id="optChip" data-act="pickColor" style="background:${lc || (S.fgGrad ? gradCss(S.fgGrad) : S.fg)}" aria-label="Pick color"></button></label>`;
   if (t === 'move') {
     h += `<button class="pill ${O.move.auto ? 'on' : ''}" data-act="auto">Auto-select</button>
       <button class="pill" data-act="props">Transform…</button>
@@ -147,7 +154,7 @@ UI.renderOpts = () => {
   } else if (t === 'fill') {
     h += optSlider('fill.tol', 'Tolerance', 0, 128, 1, O.fill.tol) + `<button class="pill ${O.fill.contiguous ? 'on' : ''}" data-act="contig">Contiguous</button><button class="pill" data-act="fillSel">Fill selection</button>`;
   } else if (t === 'grad') {
-    h += seg('grad.type', [['linear', 'Linear'], ['radial', 'Radial']], O.grad.type) + seg('grad.mode', [['fgbg', 'FG→BG'], ['fgclear', 'FG→Clear'], ['sunset', 'Sunset'], ['neon', 'Neon'], ['gold', 'Gold']], O.grad.mode);
+    h += seg('grad.type', [['linear', 'Linear'], ['radial', 'Radial']], O.grad.type) + seg('grad.mode', [['custom', 'My gradient'], ['fgbg', 'FG→BG'], ['fgclear', 'FG→Clear'], ['sunset', 'Sunset'], ['neon', 'Neon'], ['gold', 'Gold']], O.grad.mode) + `<button class="pill" data-act="pickColor">Edit my gradient</button>`;
   } else if (t === 'text') {
     h += `<button class="pill" data-act="fontPick" style="font-family:'${esc(O.text.font)}',system-ui;font-size:15px">${esc(O.text.font)} ▾</button>` + optSlider('text.size', 'Size', 8, 600, 1, O.text.size, 'px');
     if (L && L.type === 'text') h += `<button class="pill pri" data-act="editText">Edit text</button>`;
@@ -185,8 +192,8 @@ function optAction(a) {
     case 'pickColor': {
       const tl = L && (S.tool === 'move' || S.tool === 'text') && !L.locked && (L.type === 'text' || L.type === 'shape') ? L : null;
       const chip = () => $('optChip');
-      if (tl) openColor(tl.type === 'text' ? tl.color : tl.fill, c => { pushHistory('lc' + tl.id); if (tl.type === 'text') tl.color = c; else tl.fill = c; S.fg = c; UI.renderSwatches(); markDirty(); if (chip()) chip().style.background = c; }, tl.name + ' color');
-      else openColor(S.fg, c => { S.fg = c; UI.renderSwatches(); if (chip()) chip().style.background = c; }, 'Foreground color');
+      if (tl) UI.pickLayerFill(tl, () => { if (chip()) chip().style.background = layerFillCss(tl); });
+      else UI.pickForeground(() => { if (chip()) chip().style.background = S.fgGrad ? gradCss(S.fgGrad) : S.fg; });
     } break;
     case 'removeBg': Cutout.run(L); break;
     case 'addImg': UI.pickImage('place'); break;
@@ -382,8 +389,7 @@ function renderProps(b) {
   if (L.type === 'shape') {
     h += `<div class="sec">Shape</div>
       <div class="row"><label>Kind</label><select id="pKind">${['rect', 'round', 'ellipse', 'line', 'triangle', 'star', 'polygon', 'burst', 'heart', 'arrow', 'speech'].map(x => `<option ${x === L.kind ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
-      ${check('pFillOn', 'Fill', L.fillOn)}${colorRow('pFill2', 'Fill color', L.fill)}
-      ${check('pGrad', 'Gradient fill', L.grad)}${colorRow('pCol2', 'Gradient end', L.color2)}${slider('pGA', 'Grad angle', 0, 360, 1, L.gradAngle, '°')}
+      ${check('pFillOn', 'Fill', L.fillOn)}<div class="row"><label>Fill</label><button class="cbox" id="pFillBtn" style="background:${layerFillCss(L)};width:96px" aria-label="Fill color or gradient"></button><span class="hint" style="margin:0">${L.grad ? 'Gradient' : 'Solid'} · tap to change</span></div>
       ${colorRow('pStroke', 'Stroke color', L.stroke)}${slider('pSW', 'Stroke width', 0, 80, 1, L.strokeW, 'px')}
       ${L.kind === 'round' ? slider('pRad', 'Corner radius', 0, 500, 1, L.radius, 'px') : ''}
       ${['star', 'polygon', 'burst'].includes(L.kind) ? slider('pPts', 'Points', 3, 40, 1, L.points) : ''}
@@ -414,10 +420,7 @@ function renderProps(b) {
   if (L.type === 'shape') {
     $('pKind').onchange = e => { pushHistory(); L.kind = e.target.value; upd(); UI.rerender(); };
     $('pFillOn').onchange = e => { pushHistory(); L.fillOn = e.target.checked; upd(); };
-    bindColor('pFill2', () => L.fill, c => { pushHistory(k + 'fill'); L.fill = c; upd(); }, 'Fill color');
-    $('pGrad').onchange = e => { pushHistory(); L.grad = e.target.checked; upd(); };
-    bindColor('pCol2', () => L.color2, c => { pushHistory(k + 'c2'); L.color2 = c; upd(); }, 'Gradient end');
-    bindRange('pGA', v => { pushHistory(k + 'ga'); L.gradAngle = v; upd(); }, '°');
+    $('pFillBtn').onclick = () => UI.pickLayerFill(L, () => { const b = $('pFillBtn'); if (b) { b.style.background = layerFillCss(L); b.nextElementSibling.textContent = (L.grad ? 'Gradient' : 'Solid') + ' · tap to change'; } });
     bindColor('pStroke', () => L.stroke, c => { pushHistory(k + 'st'); L.stroke = c; upd(); }, 'Stroke color');
     bindRange('pSW', v => { pushHistory(k + 'sw'); L.strokeW = v; upd(); }, 'px');
     if ($('pRad')) bindRange('pRad', v => { pushHistory(k + 'r'); L.radius = v; upd(); }, 'px');
@@ -442,8 +445,7 @@ UI.openText = (L, p) => {
       <div class="row"><label>Style</label><select id="txW"><option value="300">Light</option><option value="400">Regular</option><option value="600">Semi-bold</option><option value="700">Bold</option><option value="900">Black</option></select>
       <button class="btn sm ${L.italic ? 'pri' : ''}" id="txI"><i>I</i></button><button class="btn sm ${L.caps ? 'pri' : ''}" id="txC">AA</button></div>
       <div class="row"><label>Align</label>${['left', 'center', 'right'].map(a => `<button class="btn sm ${L.align === a ? 'pri' : ''}" data-align="${a}">${a[0].toUpperCase() + a.slice(1)}</button>`).join('')}</div>
-      ${colorRow('txCol', 'Color', L.color)}
-      ${check('txG', 'Gradient fill', L.grad)}${colorRow('txCol2', 'Gradient end', L.color2)}
+      <div class="row"><label>Fill</label><button class="cbox" id="txFill" style="background:${layerFillCss(L)};width:96px" aria-label="Text color or gradient"></button><span class="hint" style="margin:0">${L.grad ? 'Gradient' : 'Solid'} · tap to change</span></div>
       ${slider('txO', 'Outline', 0, 40, 1, L.outline, 'px')}${colorRow('txOC', 'Outline color', L.outlineColor)}
       ${slider('txLH', 'Line height', 0.6, 2.5, 0.01, L.lh)}${slider('txLS', 'Tracking', -20, 80, 1, L.ls, 'px')}
       <p class="hint">More effects (drop shadow, glow, stroke) in Layers → Layer style.</p>
@@ -460,9 +462,7 @@ UI.openText = (L, p) => {
     $('txI').onclick = e => { pushHistory(); L.italic = !L.italic; e.currentTarget.classList.toggle('pri'); loadFont(L); upd(); };
     $('txC').onclick = e => { pushHistory(); L.caps = !L.caps; e.currentTarget.classList.toggle('pri'); upd(); };
     b.querySelectorAll('[data-align]').forEach(x => x.onclick = () => { pushHistory(); L.align = x.dataset.align; b.querySelectorAll('[data-align]').forEach(y => y.classList.toggle('pri', y === x)); upd(); });
-    bindColor('txCol', () => L.color, c => { pushHistory(k + 'c'); L.color = c; upd(); }, 'Text color');
-    $('txG').onchange = e => { pushHistory(); L.grad = e.target.checked; upd(); };
-    bindColor('txCol2', () => L.color2, c => { pushHistory(k + 'c2'); L.color2 = c; upd(); }, 'Gradient end');
+    $('txFill').onclick = () => UI.pickLayerFill(L, () => { const b = $('txFill'); if (b) { b.style.background = layerFillCss(L); b.nextElementSibling.textContent = (L.grad ? 'Gradient' : 'Solid') + ' · tap to change'; } upd(); });
     bindRange('txO', v => { pushHistory(k + 'o'); L.outline = v; upd(); }, 'px');
     bindColor('txOC', () => L.outlineColor, c => { pushHistory(k + 'oc'); L.outlineColor = c; upd(); }, 'Outline color');
     bindRange('txLH', v => { pushHistory(k + 'lh'); L.lh = v; upd(); });
@@ -516,26 +516,81 @@ let recentColors = [];
 try { recentColors = JSON.parse(localStorage.getItem('lumen-recent') || '[]'); } catch (e) { }
 function rgb2hsv(r, g, b) { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; let h = 0; if (d) { h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; if (h < 0) h += 360; } return [h, mx ? d / mx : 0, mx]; }
 function hsv2rgb(h, s, v) { const f = n => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); }; return [f(5) * 255, f(3) * 255, f(1) * 255]; }
-function openColor(initial, onChange, title) {
+const GRAD_PRESETS = [
+  { type: 'linear', angle: 90, stops: [{ c: '#ff9548', p: 0 }, { c: '#ec4518', p: 1 }] },
+  { type: 'linear', angle: 135, stops: [{ c: '#f6d365', p: 0 }, { c: '#fda085', p: 1 }] },
+  { type: 'linear', angle: 90, stops: [{ c: '#12302b', p: 0 }, { c: '#117466', p: 0.55 }, { c: '#9ee0d2', p: 1 }] },
+  { type: 'linear', angle: 0, stops: [{ c: '#0f2027', p: 0 }, { c: '#2c5364', p: 1 }] },
+  { type: 'linear', angle: 45, stops: [{ c: '#ffcc00', p: 0 }, { c: '#ff5b1f', p: 0.5 }, { c: '#c2185b', p: 1 }] },
+  { type: 'linear', angle: 90, stops: [{ c: '#7a5a12', p: 0 }, { c: '#f7e08b', p: 0.35 }, { c: '#b8862b', p: 0.65 }, { c: '#fff3b0', p: 1 }] },
+  { type: 'radial', angle: 90, stops: [{ c: '#ffffff', p: 0 }, { c: '#cfe8e1', p: 1 }] },
+  { type: 'linear', angle: 90, stops: [{ c: '#111111', p: 0 }, { c: '#555555', p: 1 }] },
+  { type: 'linear', angle: 120, stops: [{ c: '#a1c4fd', p: 0 }, { c: '#c2e9fb', p: 1 }] },
+  { type: 'linear', angle: 90, stops: [{ c: '#ff5b1f', p: 0 }, { c: 'rgba(255,91,31,0)', p: 1 }] }
+];
+/* color picker. gopt (optional) = { grad: current gradient or null, onGradient(g) } adds a Gradient tab */
+function openColor(initial, onChange, title, gopt) {
   let ov = $('colorOv');
   if (!ov) { ov = document.createElement('div'); ov.id = 'colorOv'; document.body.appendChild(ov); }
   ov.className = 'ovl'; ov.hidden = false; ov.style.cssText = '';
-  const { r, g, b } = hexToRgb(initial);
-  let [H, Sx, V] = rgb2hsv(r, g, b);
-  ov.innerHTML = `<div class="ovl-card" style="gap:0">
-    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><b style="flex:1">${esc(title || 'Color')}</b><div id="cpPrev" style="width:44px;height:30px;border-radius:8px;border:1px solid var(--line)"></div><button class="btn sm pri" id="cpOk">Done</button></div>
-    <canvas id="cpSV" width="400" height="200" style="width:100%;height:170px;border-radius:16px;touch-action:none;display:block"></canvas>
-    <canvas id="cpH" width="400" height="24" style="width:100%;height:28px;border-radius:999px;margin-top:10px;touch-action:none;display:block"></canvas>
+  let mode = gopt && gopt.grad ? 'gradient' : 'solid';
+  let G = gopt && gopt.grad ? cloneGrad(gopt.grad) : { type: 'linear', angle: 90, stops: [{ c: /^#/.test(initial) ? initial : '#ff5b1f', p: 0 }, { c: '#ffffff', p: 1 }] };
+  let sel = 0, solid = initial;
+  let H = 0, Sx = 0, V = 0;
+  const loadHex = hx => { const q = hexToRgb(/^#[0-9a-f]{6}/i.test(hx) ? hx : '#000000'); [H, Sx, V] = rgb2hsv(q.r, q.g, q.b); };
+  loadHex(mode === 'gradient' ? G.stops[0].c : initial);
+  ov.innerHTML = `<div class="ovl-card" style="gap:0;overflow-y:auto">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><b style="flex:1;font-size:18px">${esc(title || 'Color')}</b><div id="cpPrev" style="width:48px;height:32px;border-radius:10px;border:1px solid var(--line)"></div><button class="btn sm pri" id="cpOk">Done</button></div>
+    ${gopt ? `<div class="chips" id="cpMode" style="margin-bottom:12px;align-self:flex-start"><button data-m="solid">Solid</button><button data-m="gradient">Gradient</button></div>` : ''}
+    <div id="cpGrad" hidden>
+      <div id="gBar" style="position:relative;height:38px;border-radius:12px;margin:4px 12px 14px;touch-action:none;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12);background-image:repeating-conic-gradient(#ddd 0 25%,#fff 0 50%);background-size:12px 12px"><div id="gFill" style="position:absolute;inset:0;border-radius:12px"></div></div>
+      <div class="row" style="margin:0 0 8px"><div class="chips" id="gType"><button data-t="linear">Linear</button><button data-t="radial">Radial</button></div><button class="btn sm" id="gRev">Reverse</button><button class="btn sm dan" id="gDel">Remove color</button></div>
+      <div class="row" id="gAngRow" style="margin:0 0 8px"><label style="width:52px">Angle</label><input type="range" id="gAng" min="0" max="360" step="1"><output id="gAng_o"></output></div>
+      <p class="hint" style="margin:0 0 8px">Tap the bar to add a color. Drag a dot to move it, tap a dot to change its color.</p>
+      <div id="gPre" style="display:flex;gap:8px;overflow-x:auto;padding-bottom:10px;scrollbar-width:none"></div>
+    </div>
+    <canvas id="cpSV" width="400" height="200" style="width:100%;height:160px;border-radius:16px;touch-action:none;display:block;flex:none"></canvas>
+    <canvas id="cpH" width="400" height="24" style="width:100%;height:28px;border-radius:999px;margin-top:10px;touch-action:none;display:block;flex:none"></canvas>
     <div class="row"><label style="width:40px">Hex</label><input type="text" id="cpHex" maxlength="7" style="flex:1"></div>
     <div class="btns" style="margin:0 0 10px"><button class="btn sm" id="cpPick">Pick from design</button>${window.EyeDropper ? '<button class="btn sm" id="cpScreen">Pick from screen</button>' : ''}<label class="btn sm" style="display:flex;align-items:center;gap:6px;cursor:pointer">System picker<input type="color" id="cpNative" style="width:28px;height:24px;padding:0;border:0;background:none"></label></div>
     <div id="cpSw" style="display:grid;grid-template-columns:repeat(12,1fr);gap:6px"></div>
     <div class="sec" style="margin-top:8px">Recent</div><div id="cpRec" style="display:grid;grid-template-columns:repeat(12,1fr);gap:6px;min-height:22px"></div></div>`;
   const svC = $('cpSV'), hC = $('cpH');
-  const cur = () => { const [R, G, B] = hsv2rgb(H, Sx, V); return rgbToHex(R, G, B); };
-  const draw = () => {
+  const cur = () => { const [R, G2, B] = hsv2rgb(H, Sx, V); return rgbToHex(R, G2, B); };
+  const sorted = () => G.stops.map((s, i) => ({ s, i })).sort((a, b) => a.s.p - b.s.p);
+  const drawGrad = () => {
+    if (mode !== 'gradient') return;
+    $('gFill').style.background = `linear-gradient(90deg,${sorted().map(o => `${o.s.c} ${Math.round(o.s.p * 100)}%`).join(',')})`;
+    const bar = $('gBar');
+    bar.querySelectorAll('.gstop').forEach(n => n.remove());
+    G.stops.forEach((st, i) => {
+      const d = document.createElement('button');
+      d.className = 'gstop'; d.setAttribute('aria-label', 'Color stop ' + (i + 1));
+      d.style.cssText = `position:absolute;top:50%;left:${st.p * 100}%;width:${i === sel ? 30 : 24}px;height:${i === sel ? 30 : 24}px;transform:translate(-50%,-50%);border-radius:50%;background:${st.c};border:3px solid #fff;box-shadow:0 0 0 ${i === sel ? 2 : 1}px ${i === sel ? 'var(--acc)' : 'rgba(0,0,0,.35)'},0 2px 6px rgba(0,0,0,.25);padding:0;touch-action:none`;
+      d.onpointerdown = e => {
+        e.stopPropagation(); d.setPointerCapture(e.pointerId);
+        sel = i; loadHex(G.stops[i].c); drawAll(true);
+        const r = bar.getBoundingClientRect();
+        d.onpointermove = ev => { G.stops[i].p = clamp((ev.clientX - r.left) / r.width, 0, 1); d.style.left = G.stops[i].p * 100 + '%'; $('gFill').style.background = `linear-gradient(90deg,${sorted().map(o => `${o.s.c} ${Math.round(o.s.p * 100)}%`).join(',')})`; send(); };
+        d.onpointerup = d.onpointercancel = () => { d.onpointermove = null; drawGrad(); };
+      };
+      bar.appendChild(d);
+    });
+    $('gType').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.t === G.type));
+    $('gAngRow').style.display = G.type === 'linear' ? '' : 'none';
+    $('gAng').value = G.angle ?? 90; $('gAng_o').textContent = Math.round(G.angle ?? 90) + '°';
+    $('gDel').style.display = G.stops.length > 2 ? '' : 'none';
+  };
+  // restyle the stop dots in place (rebuilding them would break a drag in progress)
+  const restyleStops = () => $('gBar').querySelectorAll('.gstop').forEach((d, i) => {
+    const on = i === sel; d.style.width = d.style.height = (on ? 30 : 24) + 'px';
+    d.style.boxShadow = `0 0 0 ${on ? 2 : 1}px ${on ? 'var(--acc)' : 'rgba(0,0,0,.35)'},0 2px 6px rgba(0,0,0,.25)`;
+    if (G.stops[i]) d.style.background = G.stops[i].c;
+  });
+  const drawAll = keepStops => {
     const x = svC.getContext('2d'), W = svC.width, Hh = svC.height;
-    const [R, G, B] = hsv2rgb(H, 1, 1);
-    x.fillStyle = `rgb(${R},${G},${B})`; x.fillRect(0, 0, W, Hh);
+    const [R, G2, B] = hsv2rgb(H, 1, 1);
+    x.fillStyle = `rgb(${R},${G2},${B})`; x.fillRect(0, 0, W, Hh);
     let gr = x.createLinearGradient(0, 0, W, 0); gr.addColorStop(0, '#fff'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, W, Hh);
     gr = x.createLinearGradient(0, 0, 0, Hh); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, '#000'); x.fillStyle = gr; x.fillRect(0, 0, W, Hh);
     x.strokeStyle = V > 0.5 ? '#000' : '#fff'; x.lineWidth = 3; x.beginPath(); x.arc(Sx * W, (1 - V) * Hh, 9, 0, 7); x.stroke();
@@ -543,24 +598,56 @@ function openColor(initial, onChange, title) {
     for (let i = 0; i <= 6; i++) hg.addColorStop(i / 6, `hsl(${i * 60},100%,50%)`);
     y.fillStyle = hg; y.fillRect(0, 0, hC.width, hC.height);
     y.strokeStyle = '#fff'; y.lineWidth = 4; y.strokeRect(H / 360 * hC.width - 4, 1, 8, hC.height - 2);
-    const c = cur(); $('cpPrev').style.background = c; if ($('cpNative') && document.activeElement !== $('cpNative')) $('cpNative').value = c;
+    const c = cur();
+    $('cpPrev').style.background = mode === 'gradient' ? gradCss(G) : c;
+    if ($('cpNative') && document.activeElement !== $('cpNative')) $('cpNative').value = c;
     if (document.activeElement !== $('cpHex')) $('cpHex').value = c;
+    $('cpGrad').hidden = mode !== 'gradient';
+    if ($('cpMode')) $('cpMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.m === mode));
+    if (keepStops && mode === 'gradient') { restyleStops(); $('gFill').style.background = `linear-gradient(90deg,${sorted().map(o => `${o.s.c} ${Math.round(o.s.p * 100)}%`).join(',')})`; }
+    else drawGrad();
   };
-  const emit = () => { draw(); onChange(cur()); };
+  const send = () => { if (mode === 'gradient') gopt.onGradient(cloneGrad(G)); else onChange(solid); $('cpPrev').style.background = mode === 'gradient' ? gradCss(G) : solid; };
+  // the square, hue bar, hex, swatches edit the solid color, or the selected gradient stop
+  const emit = () => { const c = cur(); if (mode === 'gradient') { G.stops[sel].c = c; } else solid = c; drawAll(true); send(); };
   const drag = (el, fn) => {
     el.onpointerdown = e => { el.setPointerCapture(e.pointerId); fn(e); el.onpointermove = fn; };
     el.onpointerup = el.onpointercancel = () => { el.onpointermove = null; };
   };
   drag(svC, e => { const r = svC.getBoundingClientRect(); Sx = clamp((e.clientX - r.left) / r.width, 0, 1); V = clamp(1 - (e.clientY - r.top) / r.height, 0, 1); emit(); });
   drag(hC, e => { const r = hC.getBoundingClientRect(); H = clamp((e.clientX - r.left) / r.width, 0, 1) * 359.9; emit(); });
-  $('cpHex').oninput = e => { const v = e.target.value.trim(); if (/^#?[0-9a-f]{6}$/i.test(v)) { const q = hexToRgb(v.startsWith('#') ? v : '#' + v); [H, Sx, V] = rgb2hsv(q.r, q.g, q.b); emit(); } };
-  const setHex = hx => { const q = hexToRgb(hx); [H, Sx, V] = rgb2hsv(q.r, q.g, q.b); emit(); };
-  $('cpNative').value = cur();
+  $('cpHex').oninput = e => { const v = e.target.value.trim(); if (/^#?[0-9a-f]{6}$/i.test(v)) { loadHex(v.startsWith('#') ? v : '#' + v); emit(); } };
+  const setHex = hx => { loadHex(hx); emit(); };
   $('cpNative').oninput = e => setHex(e.target.value);
   if ($('cpScreen')) $('cpScreen').onclick = async () => { try { const r = await new window.EyeDropper().open(); setHex(r.sRGBHex); } catch (e) { } };
   $('cpSw').innerHTML = SWATCHES.map(c => `<button data-c="${c}" style="aspect-ratio:1;border-radius:50%;background:${c};box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)" aria-label="${c}"></button>`).join('');
   $('cpRec').innerHTML = recentColors.map(c => `<button data-c="${c}" style="aspect-ratio:1;border-radius:50%;background:${c};box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)" aria-label="${c}"></button>`).join('');
   ov.querySelectorAll('[data-c]').forEach(x => x.onclick = () => setHex(x.dataset.c));
+  if (gopt) {
+    $('cpMode').querySelectorAll('button').forEach(b => b.onclick = () => {
+      if (b.dataset.m === mode) return;
+      mode = b.dataset.m;
+      if (mode === 'gradient') { sel = 0; if (!gopt.grad) G.stops[0].c = /^#[0-9a-f]{6}$/i.test(solid) ? solid : G.stops[0].c; loadHex(G.stops[0].c); }
+      else loadHex(solid = G.stops[sel].c);
+      drawAll(); send();
+    });
+    // add a stop where the bar is tapped, with the color already at that spot
+    $('gBar').onpointerdown = e => {
+      if (e.target.classList.contains('gstop')) return;
+      const r = $('gBar').getBoundingClientRect(), p = clamp((e.clientX - r.left) / r.width, 0, 1);
+      const so = sorted().map(o => o.s); let a = so[0], b2 = so[so.length - 1];
+      for (let i = 0; i < so.length - 1; i++) if (p >= so[i].p && p <= so[i + 1].p) { a = so[i]; b2 = so[i + 1]; }
+      const t = b2.p > a.p ? (p - a.p) / (b2.p - a.p) : 0, ca = hexToRgb(a.c), cb = hexToRgb(b2.c);
+      G.stops.push({ c: rgbToHex(ca.r + (cb.r - ca.r) * t, ca.g + (cb.g - ca.g) * t, ca.b + (cb.b - ca.b) * t), p });
+      sel = G.stops.length - 1; loadHex(G.stops[sel].c); drawAll(); send();
+    };
+    $('gType').querySelectorAll('button').forEach(b => b.onclick = () => { G.type = b.dataset.t; drawAll(); send(); });
+    $('gAng').oninput = e => { G.angle = +e.target.value; $('gAng_o').textContent = G.angle + '°'; $('cpPrev').style.background = gradCss(G); send(); };
+    $('gRev').onclick = () => { G.stops.forEach(s => s.p = 1 - s.p); drawAll(); send(); };
+    $('gDel').onclick = () => { if (G.stops.length <= 2) return; G.stops.splice(sel, 1); sel = 0; loadHex(G.stops[0].c); drawAll(); send(); };
+    $('gPre').innerHTML = GRAD_PRESETS.map((g, i) => `<button data-gp="${i}" aria-label="Gradient preset ${i + 1}" style="flex:none;width:52px;height:36px;border-radius:10px;background:${gradCss(g)};box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)"></button>`).join('');
+    $('gPre').querySelectorAll('[data-gp]').forEach(b => b.onclick = () => { G = cloneGrad(GRAD_PRESETS[+b.dataset.gp]); sel = 0; loadHex(G.stops[0].c); drawAll(); send(); });
+  }
   const close = () => {
     const c = cur(); recentColors = [c, ...recentColors.filter(x => x !== c)].slice(0, 12);
     try { localStorage.setItem('lumen-recent', JSON.stringify(recentColors)); } catch (e) { }
@@ -572,10 +659,13 @@ function openColor(initial, onChange, title) {
     close(); UI.closeSheet();
     const prev = S.tool; UI.setTool('eyedrop');
     toast('Tap the canvas to pick a color', 2000);
-    const once = () => { setTimeout(() => { onChange(S.fg); UI.setTool(prev); }, 50); view.removeEventListener('pointerup', once); };
+    const once = () => {
+      setTimeout(() => { if (mode === 'gradient') { G.stops[sel].c = S.fg; gopt.onGradient(cloneGrad(G)); } else onChange(S.fg); UI.setTool(prev); }, 50);
+      view.removeEventListener('pointerup', once);
+    };
     view.addEventListener('pointerup', once);
   };
-  draw();
+  drawAll();
 }
 
 /* ---------- menu ---------- */
