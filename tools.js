@@ -44,7 +44,7 @@ const Tools = {
 
 /* ---------- pointer routing ---------- */
 const ptrs = new Map();
-let gesture = null, toolActive = false, lastTap = 0;
+let gesture = null, toolActive = false, lastTap = 0, lastTapAt = { x: -99, y: -99 };
 
 function localPt(e) { const r = view.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 
@@ -61,8 +61,9 @@ view.addEventListener('pointerdown', e => {
   }
   if (ptrs.size > 2) return;
   const now = Date.now();
-  if (now - lastTap < 280 && (S.tool === 'hand' || S.tool === 'move') && !hitHandle(localPt(e))) { lastTap = 0; fitView(); return; }
-  lastTap = now;
+  const tp = localPt(e);
+  if (now - lastTap < 280 && Math.hypot(tp.x - lastTapAt.x, tp.y - lastTapAt.y) < 30 && (S.tool === 'hand' || S.tool === 'move') && !hitHandle(tp)) { lastTap = 0; fitView(); return; }
+  lastTap = now; lastTapAt = tp;
   toolActive = true;
   const p = localPt(e);
   toolDown(p, toDoc(p.x, p.y), e);
@@ -119,9 +120,16 @@ function zoomAt(p, z) {
 }
 
 /* ---------- helpers ---------- */
+/* nothing selected: hides the box and handles (tap outside the design or press Esc) */
+Tools.deselectLayer = () => {
+  if (!S.doc || !S.doc.selId) return;
+  S.doc.selId = null; S.editMask = false;
+  if (Tools.cutoutRefine) { Tools.cutoutRefine = null; Tools.hintMode = null; }
+  UI.refreshAll(); markDirty(true);
+};
 function needLayer(allowLockedCheck = true) {
   const L = curLayer();
-  if (!L) return null;
+  if (!L) { toast('Tap a layer first, or pick one in Layers'); return null; }
   if (!L.visible) { toast('This layer is hidden. Show it first.'); return null; }
   if (allowLockedCheck && L.locked) { toast('This layer is locked'); return null; }
   return L;
@@ -319,7 +327,7 @@ function toolDown(sp, p, e) {
       return;
     }
     // dragging on the empty area around the design moves the view
-    if (p.x < 0 || p.y < 0 || p.x > S.doc.w || p.y > S.doc.h) { panDrag(); return; }
+    if (p.x < 0 || p.y < 0 || p.x > S.doc.w || p.y > S.doc.h) { panDrag(); D.drag.tapClear = true; return; }
     if (S.opt.move.auto) {
       const hit = hitLayer(p.x, p.y);
       if (hit && hit !== L) { S.doc.selId = hit.id; S.editMask = false; L = hit; UI.refreshAll(); }
@@ -453,7 +461,10 @@ function toolUp(sp, p, e) {
   const D = Tools, d = D.drag;
   if (stroke) { endStroke(); return; }
   D.drag = null; D.guides = [];
-  if (d && d.kind === 'pan') view.style.cursor = Tools.spacePan ? 'grab' : '';
+  if (d && d.kind === 'pan') {
+    view.style.cursor = Tools.spacePan ? 'grab' : '';
+    if (d.tapClear && Math.hypot(sp.x - d.sx, sp.y - d.sy) < 6) Tools.deselectLayer();
+  }
   if (!d) return;
   if (d.kind === 'move' || d.kind === 'scale' || d.kind === 'rot' || d.kind === 'sx' || d.kind === 'sy') { UI.refreshAll(); scheduleAutosave(); return; }
   if (d.kind === 'marquee') {
@@ -849,7 +860,12 @@ document.addEventListener('keydown', e => {
   if (k === 'd') { S.fg = '#000000'; S.bg = '#ffffff'; UI.renderSwatches(); return; }
   if (k === '[' || k === ']') { const o = S.opt[S.tool]; if (o && o.size) { o.size = clamp(Math.round(o.size * (k === ']' ? 1.2 : 1 / 1.2)), 1, 800); UI.renderOpts(); markDirty(true); } return; }
   if (k === 'enter' && S.tool === 'crop') { applyCrop(); return; }
-  if (k === 'escape') { if (S.tool === 'crop') { Tools.crop = null; markDirty(true); UI.renderOpts(); } UI.closeSheet(); return; }
+  if (k === 'escape') {
+    if (S.tool === 'crop') { Tools.crop = null; markDirty(true); UI.renderOpts(); }
+    else if ($('sheet').classList.contains('open')) UI.closeSheet();
+    else Tools.deselectLayer();
+    return;
+  }
   const map = { v: 'move', m: 'select', l: 'select', c: 'crop', b: 'brush', e: 'eraser', s: 'clone', o: 'dodge', g: 'fill', t: 'text', u: 'shape', i: 'eyedrop', h: 'hand' };
   if (map[k]) {
     if (k === 'g' && S.tool === 'fill') UI.setTool('grad');
