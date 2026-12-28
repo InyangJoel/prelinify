@@ -12,6 +12,7 @@ The owner is a graphic designer in Nigeria who mostly uses a phone (Android, Chr
 - UI style: warm, rounded, orange accent (`--acc`, `--accG`), Outfit font, light and dark themes via `data-ui` on `<html>`. It must not look generic or "AI-made": no sparkles, no neon, no purple gradients.
 - Every edit that changes the document goes through `pushHistory()` first. Raster edits use copy-on-write (`editRaster`, `editMaskCanvas`).
 - Layer masks live in the layer's own space (`maskMatrix`, `docToMask`) so they move with the layer.
+- Groups are layers that share a `group` id and sit next to each other in the stack. `selLayers()` returns the current selection (multi-select, a group, or one layer); actions in `layerAction()` work on that whole set.
 - Transient layer fields start with `_` (for example `_matte`, `_origCanvas`); delete new ones in `serializeDoc` so they are not saved.
 - Saved data must keep loading: keep IndexedDB keys (`lumen-studio` database, `autosave`, `projIndex`, `proj:<id>`) and the project format (`app: 'prelinify'`, version 2) compatible.
 

@@ -62,7 +62,13 @@ view.addEventListener('pointerdown', e => {
   if (ptrs.size > 2) return;
   const now = Date.now();
   const tp = localPt(e);
-  if (now - lastTap < 280 && Math.hypot(tp.x - lastTapAt.x, tp.y - lastTapAt.y) < 30 && (S.tool === 'hand' || S.tool === 'move') && !hitHandle(tp)) { lastTap = 0; fitView(); return; }
+  if (now - lastTap < 300 && Math.hypot(tp.x - lastTapAt.x, tp.y - lastTapAt.y) < 30 && (S.tool === 'hand' || S.tool === 'move') && !hitHandle(tp)) {
+    lastTap = 0;
+    const dp = toDoc(tp.x, tp.y), hit = S.tool === 'move' ? hitLayer(dp.x, dp.y) : null;
+    // double-tap text to edit it (like Canva); double-tap empty space to fit; otherwise it's a normal tap
+    if (hit && hit.type === 'text' && !hit.locked) { S.doc.selId = hit.id; Tools.multi.clear(); UI.refreshAll(); UI.openText(hit); return; }
+    if (!hit) { fitView(); return; }
+  }
   lastTap = now; lastTapAt = tp;
   toolActive = true;
   const p = localPt(e);
@@ -122,7 +128,8 @@ function zoomAt(p, z) {
 /* ---------- helpers ---------- */
 /* nothing selected: hides the box and handles (tap outside the design or press Esc) */
 Tools.deselectLayer = () => {
-  if (!S.doc || !S.doc.selId) return;
+  Tools.multi.clear(); Tools.multiMode = false;
+  if (!S.doc || !S.doc.selId) { UI.refreshAll && UI.refreshAll(); return; }
   S.doc.selId = null; S.editMask = false;
   if (Tools.cutoutRefine) { Tools.cutoutRefine = null; Tools.hintMode = null; }
   UI.refreshAll(); markDirty(true);
@@ -299,7 +306,27 @@ function hitHandle(sp) {
   for (const h of hs) if (Math.hypot(h.x - sp.x, h.y - sp.y) < 22) return h;
   return null;
 }
+/* ---------- groups & multi-select ---------- */
+Tools.multi = new Set();      // extra elements picked with Shift+click / "Select multiple"
+Tools.multiMode = false;      // phone: taps add elements instead of replacing the selection
+function selLayers() {
+  const L = curLayer(); if (!L) return [];
+  if (Tools.multi.size > 1) { const a = S.doc.layers.filter(l => Tools.multi.has(l.id)); if (a.length > 1) return a; }
+  if (L.group) return S.doc.layers.filter(l => l.group === L.group);
+  return [L];
+}
+function selBox(ls) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const l of ls) for (const p of layerCorners(l)) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+  return { x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
+}
 function handles(L) {
+  const ls = selLayers();
+  if (ls.length > 1) {
+    const b = selBox(ls), c = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]].map(([x, y]) => toScreen(x, y));
+    const top = { x: (c[0].x + c[1].x) / 2, y: c[0].y };
+    return [{ k: 'gscale', x: c[2].x, y: c[2].y }, { k: 'gscale', x: c[0].x, y: c[0].y }, { k: 'gscale', x: c[1].x, y: c[1].y }, { k: 'gscale', x: c[3].x, y: c[3].y }, { k: 'grot', x: top.x, y: top.y - 34, top }];
+  }
   const c = layerCorners(L).map(p => toScreen(p.x, p.y));
   const topMid = { x: (c[0].x + c[1].x) / 2, y: (c[0].y + c[1].y) / 2 };
   const ang = Math.atan2(c[1].y - c[0].y, c[1].x - c[0].x) - Math.PI / 2;
@@ -320,6 +347,14 @@ function toolDown(sp, p, e) {
   if (t === 'move') {
     const h = hitHandle(sp);
     let L = curLayer();
+    if (h && (h.k === 'gscale' || h.k === 'grot')) {
+      const ls = selLayers();
+      if (ls.some(l => l.locked)) { toast('Unlock the group first'); toolActive = false; return; }
+      pushHistory();
+      const b = selBox(ls), cS = toScreen(b.cx, b.cy);
+      D.drag = { kind: h.k, orig: ls.map(l => ({ l, x: l.x, y: l.y, sx: l.sx, sy: l.sy, rot: l.rot })), c: { x: b.cx, y: b.cy }, cS, d0: Math.hypot(sp.x - cS.x, sp.y - cS.y), a0: Math.atan2(sp.y - cS.y, sp.x - cS.x) };
+      return;
+    }
     if (h) {
       pushHistory();
       const c = toScreen(L.x, L.y);
@@ -328,9 +363,29 @@ function toolDown(sp, p, e) {
     }
     // dragging on the empty area around the design moves the view
     if (p.x < 0 || p.y < 0 || p.x > S.doc.w || p.y > S.doc.h) { panDrag(); D.drag.tapClear = true; return; }
-    if (S.opt.move.auto) {
-      const hit = hitLayer(p.x, p.y);
-      if (hit && hit !== L) { S.doc.selId = hit.id; S.editMask = false; L = hit; UI.refreshAll(); }
+    const hit = hitLayer(p.x, p.y);
+    if ((e.shiftKey || Tools.multiMode) && hit) {
+      if (Tools.multi.size < 2) { Tools.multi.clear(); for (const l of selLayers()) Tools.multi.add(l.id); }
+      const ids = hit.group ? S.doc.layers.filter(l => l.group === hit.group).map(l => l.id) : [hit.id];
+      const had = ids.every(id => Tools.multi.has(id));
+      ids.forEach(id => had ? Tools.multi.delete(id) : Tools.multi.add(id));
+      S.doc.selId = had ? ([...Tools.multi].pop() || null) : hit.id;
+      S.editMask = false; UI.refreshAll(); markDirty(true); toolActive = false;
+      if (Tools.multi.size > 1) toast(`${Tools.multi.size} selected. Tap Group to keep them together.`);
+      return;
+    }
+    let cur = selLayers();
+    if (hit && cur.length > 1 && cur.includes(hit)) {
+      if (cur.some(l => l.locked)) { toast('Unlock the group first'); panDrag(); return; }
+      pushHistory(); D.drag = { kind: 'gmove', p0: p, orig: cur.map(l => ({ l, x: l.x, y: l.y })) }; return;
+    }
+    if (S.opt.move.auto && hit && hit !== L) {
+      S.doc.selId = hit.id; Tools.multi.clear(); S.editMask = false; L = hit; UI.refreshAll();
+      cur = selLayers();
+      if (cur.length > 1) {
+        if (cur.some(l => l.locked)) { toast('Unlock the group first'); toolActive = false; return; }
+        pushHistory(); D.drag = { kind: 'gmove', p0: p, orig: cur.map(l => ({ l, x: l.x, y: l.y })) }; return;
+      }
     }
     if (!L || L.locked) { if (L && L.locked) toast('Layer is locked'); D.drag = { kind: 'pan', sx: sp.x, sy: sp.y, px: S.view.px, py: S.view.py }; return; }
     pushHistory();
@@ -410,6 +465,19 @@ function toolMove(sp, p, e) {
   if (d.kind === 'hint') { const q = docToLocal(d.L, p.x, p.y); Cutout.paintHint(d.L, d.last, q); d.last = q; return; }
   if (d.kind === 'pan') { S.view.px = d.px + sp.x - d.sx; S.view.py = d.py + sp.y - d.sy; markDirty(true); return; }
   if (d.kind === 'pick') { pickColor(p); return; }
+  if (d.kind === 'gmove') { const dx = p.x - d.p0.x, dy = p.y - d.p0.y; for (const o of d.orig) { o.l.x = o.x + dx; o.l.y = o.y + dy; } markDirty(); return; }
+  if (d.kind === 'gscale') {
+    const f = Math.max(0.02, Math.hypot(sp.x - d.cS.x, sp.y - d.cS.y) / Math.max(1, d.d0));
+    for (const o of d.orig) { o.l.x = d.c.x + (o.x - d.c.x) * f; o.l.y = d.c.y + (o.y - d.c.y) * f; o.l.sx = o.sx * f; o.l.sy = o.sy * f; }
+    markDirty(); return;
+  }
+  if (d.kind === 'grot') {
+    let r = (Math.atan2(sp.y - d.cS.y, sp.x - d.cS.x) - d.a0) / DEG;
+    const sn = Math.round(r / 15) * 15; if (Math.abs(r - sn) < 3) r = sn;
+    const a = r * DEG, cs = Math.cos(a), sn2 = Math.sin(a);
+    for (const o of d.orig) { const rx = o.x - d.c.x, ry = o.y - d.c.y; o.l.x = d.c.x + rx * cs - ry * sn2; o.l.y = d.c.y + rx * sn2 + ry * cs; o.l.rot = o.rot + r; }
+    markDirty(); return;
+  }
   if (d.kind === 'move') {
     let nx = d.x + p.x - d.p0.x, ny = d.y + p.y - d.p0.y;
     // snapping to canvas center
@@ -466,7 +534,7 @@ function toolUp(sp, p, e) {
     if (d.tapClear && Math.hypot(sp.x - d.sx, sp.y - d.sy) < 6) Tools.deselectLayer();
   }
   if (!d) return;
-  if (d.kind === 'move' || d.kind === 'scale' || d.kind === 'rot' || d.kind === 'sx' || d.kind === 'sy') { UI.refreshAll(); scheduleAutosave(); return; }
+  if (/^(move|scale|rot|sx|sy|gmove|gscale|grot)$/.test(d.kind)) { UI.refreshAll(); scheduleAutosave(); return; }
   if (d.kind === 'marquee') {
     const r = normRect(d.p0.x, d.p0.y, d.p1.x - d.p0.x, d.p1.y - d.p0.y);
     if (r.w < 2 / S.view.zoom && r.h < 2 / S.view.zoom) { if (S.opt.select.op === 'new' && S.sel) { pushHistory(); setSelection(null); toast('Deselected'); } return; }
@@ -508,7 +576,7 @@ function cancelTool() {
     if (S.history.length) { restore(S.history.pop()); }
   }
   const d = Tools.drag;
-  if (d && (d.kind === 'move' || d.kind === 'scale' || d.kind === 'rot')) { if (S.history.length) restore(S.history.pop()); }
+  if (d && /^(move|scale|rot|gmove|gscale|grot)$/.test(d.kind)) { if (S.history.length) restore(S.history.pop()); }
   Tools.drag = null; Tools.lassoPts = null;
   markDirty();
 }
@@ -744,15 +812,21 @@ Tools.overlay = function (c) {
   const L = curLayer();
   // layer bounds + handles in move tool
   if (S.tool === 'move' && L && L.visible) {
-    const pts = layerCorners(L).map(p => toScreen(p.x, p.y));
+    const ls = selLayers(), many = ls.length > 1;
     c.save();
     c.strokeStyle = '#f2542d'; c.lineWidth = 1.5;
-    c.beginPath(); pts.forEach((q, i) => i ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y)); c.closePath(); c.stroke();
-    if (!L.locked) {
+    const outline = l => { const pts = layerCorners(l).map(p => toScreen(p.x, p.y)); c.beginPath(); pts.forEach((q, i) => i ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y)); c.closePath(); c.stroke(); };
+    if (many) {
+      c.save(); c.setLineDash([4, 4]); c.globalAlpha = 0.7; ls.forEach(outline); c.restore();
+      const b = selBox(ls), a = toScreen(b.x0, b.y0), z2 = toScreen(b.x1, b.y1);
+      c.strokeRect(a.x, a.y, z2.x - a.x, z2.y - a.y);
+    } else outline(L);
+    if (!ls.some(l => l.locked)) {
       for (const h of handles(L)) {
-        if (h.k === 'rot') { c.beginPath(); c.moveTo(h.top.x, h.top.y); c.lineTo(h.x, h.y); c.stroke(); }
-        c.beginPath(); c.fillStyle = h.k === 'rot' ? '#f2542d' : '#fff';
-        if (h.k === 'scale' || h.k === 'rot') c.arc(h.x, h.y, 7, 0, Math.PI * 2); else c.rect(h.x - 5, h.y - 5, 10, 10);
+        const isRot = h.k === 'rot' || h.k === 'grot';
+        if (isRot) { c.beginPath(); c.moveTo(h.top.x, h.top.y); c.lineTo(h.x, h.y); c.stroke(); }
+        c.beginPath(); c.fillStyle = isRot ? '#f2542d' : '#fff';
+        if (h.k === 'scale' || h.k === 'gscale' || isRot) c.arc(h.x, h.y, 7, 0, Math.PI * 2); else c.rect(h.x - 5, h.y - 5, 10, 10);
         c.fill(); c.stroke();
       }
     }
@@ -846,7 +920,8 @@ document.addEventListener('keydown', e => {
   if (mod && k === 'a') { e.preventDefault(); selectAll(); return; }
   if (mod && k === 'd') { e.preventDefault(); deselect(); return; }
   if (mod && e.shiftKey && k === 'i') { e.preventDefault(); invertSel(); return; }
-  if (mod && k === 'j') { e.preventDefault(); layerViaCopy(false); return; }
+  if (mod && k === 'g') { e.preventDefault(); layerAction(e.shiftKey ? 'ungroup' : 'group'); return; }
+  if (mod && k === 'j') { e.preventDefault(); layerAction('dup'); return; }
   if (mod && k === 'c' && !S.sel) { e.preventDefault(); layerAction('copy'); return; }
   if (mod && k === 'v') { if (Tools.clip) { e.preventDefault(); layerAction('paste'); } return; }
   if (mod && (e.code === 'BracketRight' || e.code === 'BracketLeft')) { e.preventDefault(); layerAction(e.code === 'BracketRight' ? (e.shiftKey ? 'front' : 'fwd') : (e.shiftKey ? 'bottom' : 'back')); return; }
@@ -858,7 +933,7 @@ document.addEventListener('keydown', e => {
   if (mod && k === 'i') { e.preventDefault(); Adjust.quick('invert'); return; }
   if (mod && e.shiftKey && k === 'u') { e.preventDefault(); Adjust.quick('desaturate'); return; }
   if (mod) return;
-  if (k === 'delete' || k === 'backspace') { e.preventDefault(); S.sel ? deleteSelection() : deleteLayer(curLayer()); return; }
+  if (k === 'delete' || k === 'backspace') { e.preventDefault(); S.sel ? deleteSelection() : layerAction('del'); return; }
   if (k === 'x') { [S.fg, S.bg] = [S.bg, S.fg]; UI.renderSwatches(); return; }
   if (k === 'd') { S.fg = '#000000'; S.bg = '#ffffff'; UI.renderSwatches(); return; }
   if (k === '[' || k === ']') { const o = S.opt[S.tool]; if (o && o.size) { o.size = clamp(Math.round(o.size * (k === ']' ? 1.2 : 1 / 1.2)), 1, 800); UI.renderOpts(); markDirty(true); } return; }
@@ -878,7 +953,7 @@ document.addEventListener('keydown', e => {
   if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(k) && S.tool === 'move') {
     const L = curLayer(); if (!L || L.locked) return; e.preventDefault();
     pushHistory('nudge'); const st = e.shiftKey ? 10 : 1;
-    if (k === 'arrowleft') L.x -= st; if (k === 'arrowright') L.x += st; if (k === 'arrowup') L.y -= st; if (k === 'arrowdown') L.y += st;
+    for (const X of selLayers()) { if (k === 'arrowleft') X.x -= st; if (k === 'arrowright') X.x += st; if (k === 'arrowup') X.y -= st; if (k === 'arrowdown') X.y += st; }
     markDirty();
   }
 });

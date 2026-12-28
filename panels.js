@@ -267,7 +267,7 @@ function renderLayers(b) {
   const a = S.doc.layers;
   for (let i = a.length - 1; i >= 0; i--) {
     const X = a[i], on = X.id === S.doc.selId;
-    const badges = [X.clip ? '↳ clipped' : '', hasFx(X) ? 'fx' : '', X.blend !== 'source-over' ? (BLENDS.find(b => b[0] === X.blend) || [])[1] : '', X.opacity < 1 ? Math.round(X.opacity * 100) + '%' : '', X.locked ? 'locked' : ''].filter(Boolean).join(' · ');
+    const badges = [X.group ? 'Group' : '', X.clip ? '↳ clipped' : '', hasFx(X) ? 'fx' : '', X.blend !== 'source-over' ? (BLENDS.find(b => b[0] === X.blend) || [])[1] : '', X.opacity < 1 ? Math.round(X.opacity * 100) + '%' : '', X.locked ? 'locked' : ''].filter(Boolean).join(' · ');
     h += `<div class="lyr" data-id="${X.id}" style="display:flex;align-items:center;gap:8px;padding:7px;border-radius:16px;background:${on ? 'var(--accSoft)' : 'var(--panel2)'};border:1px solid ${on ? 'var(--accLine)' : 'transparent'};${X.clip ? 'margin-left:18px' : ''}">
       <button class="ly-eye" data-id="${X.id}" style="width:34px;height:40px;display:grid;place-items:center;color:${X.visible ? 'var(--ink)' : 'var(--mute)'}" aria-label="Toggle visibility">${sv(X.visible ? I2.eye : I2.eyeOff)}</button>
       <canvas data-thumb="${X.id}" width="88" height="88" style="width:44px;height:44px;border-radius:6px;background:repeating-conic-gradient(#ccc 0 25%,#fff 0 50%) 0 0/10px 10px;${on && !S.editMask ? 'outline:2px solid #fff' : ''}"></canvas>
@@ -300,7 +300,7 @@ function renderLayers(b) {
     const id = r.dataset.id;
     if (e.target.closest('.ly-eye')) { const X = S.doc.layers.find(l => l.id === id); pushHistory(); X.visible = !X.visible; markDirty(); UI.rerender(); return; }
     const wasSel = S.doc.selId === id;
-    S.doc.selId = id;
+    S.doc.selId = id; Tools.multi.clear(); Tools.multiMode = false;
     S.editMask = !!e.target.closest('.ly-mask');
     if (wasSel && !e.target.closest('canvas') && r._t && Date.now() - r._t < 350) { renameLayer(); return; }
     r._t = Date.now();
@@ -1192,43 +1192,108 @@ const CI = {
   text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>', cut: '<path d="M7 17 17 7"/><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.5 15.5M14.5 14.5 20 20"/>',
   crop: '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>', fx: '<path d="M7 20c2 0 3-2 3-5V8c0-3 1-4 3-4"/><path d="M6 11h7M14 13l6 6M20 13l-6 6"/>',
   adj: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
-  color: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16" fill="currentColor"/>', layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>'
+  color: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16" fill="currentColor"/>',
+  group: '<rect x="3" y="3" width="18" height="18" rx="3" stroke-dasharray="3 3"/><rect x="7" y="7" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/>',
+  ungroup: '<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/>',
+  selmulti: '<path d="M9 11l3 3 8-8"/><rect x="3" y="3" width="18" height="18" rx="3"/>', layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>'
 };
 const ctxBar = $('ctxBar'), ctxMenu = $('ctxMenu');
 let ctxFor = null;
 Tools.clip = null;
 
-function layerAction(a, L) {
-  L = L || curLayer();
+function copyOf(l, gmap) {
+  const o = snapLayer(l);
+  o.id = newId(); o.fx = JSON.parse(JSON.stringify(l.fx));
+  o.canvas = l.canvas && cloneCanvas(l.canvas); o.mask = l.mask && cloneCanvas(l.mask);
+  o.locked = false; o.cutBgOf = undefined;
+  if (l.group) { if (!gmap[l.group]) gmap[l.group] = 'G' + newId(); o.group = gmap[l.group]; }
+  return Object.assign({}, o);
+}
+/* move a set of layers as one block (keeps their own order) */
+function arrange(ls, where) {
+  const arr = S.doc.layers, set = new Set(ls), idx = ls.map(l => arr.indexOf(l)), top = Math.max(...idx), bot = Math.min(...idx);
+  const others = arr.filter(l => !set.has(l)), block = arr.filter(l => set.has(l));
+  let at;
+  if (where === 'front') at = others.length;
+  else if (where === 'bottom') at = 0;
+  else if (where === 'fwd') { const anchor = arr.slice(top + 1).find(l => !set.has(l)); if (!anchor) return false; at = others.indexOf(anchor) + 1; }
+  else { const below = arr.slice(0, bot).filter(l => !set.has(l)); const anchor = below[below.length - 1]; if (!anchor) return false; at = others.indexOf(anchor); }
+  pushHistory();
+  others.splice(at, 0, ...block); S.doc.layers = others;
+  markDirty(); UI.refreshAll(); return true;
+}
+function layerAction(a, only) {
+  const L = curLayer();
   if (!L && a !== 'paste') return;
-  const a2 = S.doc.layers;
+  const ls = only ? [only] : selLayers(), many = ls.length > 1;
+  const box = ls.length ? selBox(ls) : null;
   switch (a) {
     case 'dup': {
-      duplicateLayer(L);
-      const N = curLayer(); if (N && N !== L) { N.x += 24; N.y += 24; markDirty(); }
-      toast('Duplicated'); break;
-    }
-    case 'del': deleteLayer(L); break;
-    case 'lock': pushHistory(); L.locked = !L.locked; toast(L.locked ? 'Locked. It can\'t be moved or edited.' : 'Unlocked'); UI.refreshAll(); break;
-    case 'fwd': if (layerIndex(L) < a2.length - 1) { moveLayer(L, 1); toast('Moved forward'); } else toast('Already at the front'); break;
-    case 'back': if (layerIndex(L) > 0) { moveLayer(L, -1); toast('Moved backward'); } else toast('Already at the back'); break;
-    case 'front': if (layerIndex(L) < a2.length - 1) { pushHistory(); a2.splice(layerIndex(L), 1); a2.push(L); markDirty(); UI.refreshAll(); toast('Brought to front'); } break;
-    case 'bottom': if (layerIndex(L) > 0) { pushHistory(); a2.splice(layerIndex(L), 1); a2.unshift(L); markDirty(); UI.refreshAll(); toast('Sent to back'); } break;
-    case 'copy': {
-      const o = snapLayer(L); o.canvas = L.canvas && cloneCanvas(L.canvas); o.mask = L.mask && cloneCanvas(L.mask);
-      Tools.clip = o; toast('Copied'); break;
-    }
-    case 'paste': {
-      if (!Tools.clip) { toast('Copy an element first'); return; }
       pushHistory();
-      const c = Tools.clip, n = Object.assign({}, c, { id: newId(), name: c.name + ' copy', fx: JSON.parse(JSON.stringify(c.fx)) });
-      n.canvas = c.canvas && cloneCanvas(c.canvas); n.mask = c.mask && cloneCanvas(c.mask);
-      n.x = clamp(c.x + 30, 0, S.doc.w); n.y = clamp(c.y + 30, 0, S.doc.h); n.locked = false; n.cutBgOf = undefined;
-      addLayer(n); toast('Pasted'); break;
+      const gmap = {}, copies = ls.map(l => copyOf(l, gmap));
+      copies.forEach(c => { c.x += 24; c.y += 24; c.name = c.name + ' copy'; });
+      const topIdx = Math.max(...ls.map(l => layerIndex(l)));
+      S.doc.layers.splice(topIdx + 1, 0, ...copies);
+      S.doc.selId = copies[copies.length - 1].id; Tools.multi.clear();
+      if (many && !copies[0].group) copies.forEach(c => Tools.multi.add(c.id));
+      markDirty(); UI.refreshAll(); toast(many ? `Duplicated ${copies.length} elements` : 'Duplicated'); break;
     }
-    case 'flipH': pushHistory(); L.sx *= -1; markDirty(); break;
-    case 'flipV': pushHistory(); L.sy *= -1; markDirty(); break;
-    case 'center': pushHistory(); L.x = S.doc.w / 2; L.y = S.doc.h / 2; markDirty(); toast('Centered on the page'); break;
+    case 'del': {
+      if (ls.length >= S.doc.layers.length) { toast('A design needs at least one layer'); return; }
+      if (!many) { deleteLayer(L); break; }
+      pushHistory();
+      const bot = Math.min(...ls.map(l => layerIndex(l)));
+      S.doc.layers = S.doc.layers.filter(l => !ls.includes(l));
+      S.doc.selId = (S.doc.layers[Math.max(0, bot - 1)] || S.doc.layers[0]).id; Tools.multi.clear(); S.editMask = false;
+      markDirty(); UI.refreshAll(); toast(`Deleted ${ls.length} elements`); break;
+    }
+    case 'lock': { pushHistory(); const v = !L.locked; ls.forEach(l => l.locked = v); toast(v ? 'Locked. It can\'t be moved or edited.' : 'Unlocked'); UI.refreshAll(); break; }
+    case 'fwd': if (!arrange(ls, 'fwd')) toast('Already at the front'); else toast('Moved forward'); break;
+    case 'back': if (!arrange(ls, 'back')) toast('Already at the back'); else toast('Moved backward'); break;
+    case 'front': arrange(ls, 'front'); toast('Brought to front'); break;
+    case 'bottom': arrange(ls, 'bottom'); toast('Sent to back'); break;
+    case 'copy': { const gmap = {}; Tools.clip = ls.map(l => copyOf(l, gmap)); toast(many ? `Copied ${ls.length} elements` : 'Copied'); break; }
+    case 'paste': {
+      if (!Tools.clip || !Tools.clip.length) { toast('Copy an element first'); return; }
+      pushHistory();
+      const gmap = {}, items = Tools.clip.map(c => copyOf(c, gmap));
+      items.forEach(n => { n.name = n.name + ' copy'; n.x = clamp(n.x + 30, 0, S.doc.w); n.y = clamp(n.y + 30, 0, S.doc.h); });
+      const at = L ? layerIndex(L) + 1 : S.doc.layers.length;
+      S.doc.layers.splice(at, 0, ...items);
+      S.doc.selId = items[items.length - 1].id; Tools.multi.clear();
+      if (items.length > 1 && !items[0].group) items.forEach(n => Tools.multi.add(n.id));
+      markDirty(); UI.refreshAll(); toast('Pasted'); break;
+    }
+    case 'flipH': pushHistory(); ls.forEach(l => { l.x = 2 * box.cx - l.x; l.sx *= -1; l.rot = -l.rot; }); markDirty(); break;
+    case 'flipV': pushHistory(); ls.forEach(l => { l.y = 2 * box.cy - l.y; l.sy *= -1; l.rot = -l.rot; }); markDirty(); break;
+    case 'center': { pushHistory(); const dx = S.doc.w / 2 - box.cx, dy = S.doc.h / 2 - box.cy; ls.forEach(l => { l.x += dx; l.y += dy; }); markDirty(); toast('Centered on the page'); break; }
+    case 'group': {
+      const g = selLayers();
+      if (g.length < 2) { toast('Select two or more elements first (Shift+click, or ⋯ → Select multiple)'); return; }
+      if (g.every(l => l.group && l.group === g[0].group)) { toast('Already a group'); return; }
+      pushHistory();
+      const id = 'G' + newId(), arr = S.doc.layers, set = new Set(g), top = Math.max(...g.map(l => arr.indexOf(l)));
+      const others = arr.filter(l => !set.has(l)), block = arr.filter(l => set.has(l));
+      const at = arr.slice(0, top).filter(l => !set.has(l)).length;
+      others.splice(at, 0, ...block); S.doc.layers = others;
+      block.forEach(l => l.group = id);
+      Tools.multi.clear(); Tools.multiMode = false; S.doc.selId = block[block.length - 1].id;
+      markDirty(); UI.refreshAll(); toast(`Grouped ${block.length} elements`); break;
+    }
+    case 'ungroup': {
+      if (!L.group) { toast('This element isn\'t in a group'); return; }
+      pushHistory();
+      const g = L.group, mem = S.doc.layers.filter(l => l.group === g);
+      mem.forEach(l => delete l.group);
+      Tools.multi.clear(); mem.forEach(l => Tools.multi.add(l.id));
+      markDirty(); UI.refreshAll(); toast('Ungrouped'); break;
+    }
+    case 'selmulti': {
+      Tools.multiMode = true;
+      if (Tools.multi.size < 2) { Tools.multi.clear(); selLayers().forEach(l => Tools.multi.add(l.id)); }
+      toast('Tap other elements to add them, then tap Group', 3000); UI.refreshAll(); break;
+    }
+    case 'multiDone': Tools.multiMode = false; UI.refreshAll(); break;
     case 'text': UI.openText(L); break;
     case 'cut': Cutout.run(L); break;
     case 'crop': S.opt.crop.target = 'layer'; S.opt.crop.userSet = true; UI.setTool('crop'); break;
@@ -1237,6 +1302,7 @@ function layerAction(a, L) {
     case 'color': optAction('pickColor'); break;
     case 'layers': UI.openLayers(); break;
   }
+  markDirty(true);
 }
 
 UI.placeCtxBar = () => {
@@ -1244,12 +1310,16 @@ UI.placeCtxBar = () => {
   const busy = d && /^(move|scale|sx|sy|rot|pan|marquee|lasso|shape|grad|hint|crop)/.test(d.kind);
   const show = S.doc && L && L.visible && S.tool === 'move' && !busy && !(typeof stroke !== 'undefined' && stroke) && !gesture;
   if (!show) { ctxBar.hidden = true; if (!ctxMenu.hidden && (!L || busy)) ctxMenu.hidden = true; return; }
-  if (ctxFor !== L.id + '|' + L.locked) {
-    ctxFor = L.id + '|' + L.locked;
+  const ls = selLayers(), many = ls.length > 1, grouped = many && ls.every(l => l.group && l.group === ls[0].group);
+  const key = [L.id, L.locked, ls.length, grouped, Tools.multiMode].join('|');
+  if (ctxFor !== key) {
+    ctxFor = key;
     const b = (k, label, cls = '') => `<button data-ca="${k}" class="${cls}" title="${label}" aria-label="${label}">${sv(CI[k === 'lock' && L.locked ? 'unlock' : k])}</button>`;
-    ctxBar.innerHTML = L.locked
-      ? b('lock', 'Unlock', 'on') + b('dup', 'Duplicate') + b('more', 'More')
-      : b('dup', 'Duplicate') + b('del', 'Delete', 'dan') + b('lock', 'Lock') + '<span class="sep"></span>' + b('fwd', 'Bring forward') + b('back', 'Send backward') + '<span class="sep"></span>' + b('more', 'More');
+    const tb = (k, label) => `<button data-ca="${k}" class="txt">${label}</button>`;
+    const sep = '<span class="sep"></span>';
+    if (L.locked) ctxBar.innerHTML = b('lock', 'Unlock', 'on') + b('dup', 'Duplicate') + b('more', 'More');
+    else if (many && !grouped) ctxBar.innerHTML = tb('group', 'Group') + sep + b('dup', 'Duplicate') + b('del', 'Delete', 'dan') + sep + (Tools.multiMode ? tb('multiDone', 'Done') : b('more', 'More'));
+    else ctxBar.innerHTML = (grouped ? tb('ungroup', 'Ungroup') + sep : '') + b('dup', 'Duplicate') + b('del', 'Delete', 'dan') + b('lock', 'Lock') + sep + b('fwd', 'Bring forward') + b('back', 'Send backward') + sep + b('more', 'More');
     ctxBar.querySelectorAll('[data-ca]').forEach(btn => {
       btn.onpointerdown = e => e.stopPropagation();
       btn.onclick = e => {
@@ -1262,7 +1332,7 @@ UI.placeCtxBar = () => {
   }
   // position: centred above the element, or below it when there's no room
   ctxBar.hidden = false;
-  const cs = layerCorners(L).map(p => toScreen(p.x, p.y)), xs = cs.map(p => p.x), ys = cs.map(p => p.y);
+  const bb = selBox(ls), cs = [toScreen(bb.x0, bb.y0), toScreen(bb.x1, bb.y1)], xs = cs.map(p => p.x), ys = cs.map(p => p.y);
   const vw = view.clientWidth, vh = view.clientHeight, bw = ctxBar.offsetWidth || 300, bh = ctxBar.offsetHeight || 50;
   let x = (Math.min(...xs) + Math.max(...xs)) / 2, y = Math.min(...ys) - bh - 46;
   if (y < 8) y = Math.max(...ys) + 26;
@@ -1276,6 +1346,9 @@ UI.openCtxMenu = (x, y, fromBar) => {
   const it = (k, label, kbd = '', cls = '') => `<button data-cm="${k}" class="${cls}">${sv(CI[k] || CI.more)}<span>${label}</span>${kbd ? `<kbd>${kbd}</kbd>` : ''}</button>`;
   let h = '';
   if (L) {
+    const ls = selLayers(), many = ls.length > 1, grouped = many && ls.every(l => l.group && l.group === ls[0].group);
+    h += many && !grouped ? it('group', 'Group', 'Ctrl+G') : grouped ? it('ungroup', 'Ungroup', 'Ctrl+Shift+G') : '';
+    h += it('selmulti', 'Select multiple') + '<hr>';
     h += it('copy', 'Copy', 'Ctrl+C') + it('paste', 'Paste', 'Ctrl+V') + it('dup', 'Duplicate', 'Ctrl+J') + it('del', 'Delete', 'Del', 'dan') + '<hr>';
     h += it('front', 'Bring to front', 'Ctrl+Shift+]') + it('fwd', 'Bring forward', 'Ctrl+]') + it('back', 'Send backward', 'Ctrl+[') + it('bottom', 'Send to back', 'Ctrl+Shift+[') + '<hr>';
     h += it('flipH', 'Flip horizontal') + it('flipV', 'Flip vertical') + it('center', 'Center on page') + it('lock', L.locked ? 'Unlock' : 'Lock') + '<hr>';
