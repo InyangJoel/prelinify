@@ -1,0 +1,853 @@
+/* Prelinify — tools & pointer input */
+'use strict';
+
+const ICONS = {
+  move: '<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>',
+  select: '<rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 3"/>',
+  lasso: '<path d="M7 18c-3-1-4-4-3-7 2-5 10-7 14-4s1 9-5 9c-2 0-4-1-4-2"/><path d="M7 18c0 2 2 3 3 2"/>',
+  crop: '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>',
+  brush: '<path d="M18 3 9 12"/><path d="M9 12c-3 0-5 2-5 5 0 2-1 3-2 4 4 0 9-1 9-6"/><path d="m14 7 3 3"/>',
+  eraser: '<path d="m7 21-4-4L14 6l6 6-9 9H7Z"/><path d="M21 21H7"/><path d="m9 11 6 6"/>',
+  clone: '<circle cx="12" cy="7" r="3.5"/><path d="M9 11h6l1 4H8l1-4Z"/><path d="M6 15h12v3H6z"/><path d="M8 21h8"/>',
+  dodge: '<circle cx="9" cy="9" r="5"/><path d="m13 13 7 7"/>',
+  fill: '<path d="m4 12 7-7 8 8-7 7a2 2 0 0 1-3 0l-5-5a2 2 0 0 1 0-3Z"/><path d="M4 12h15"/><path d="M20 16s2 2.5 2 4a2 2 0 0 1-4 0c0-1.5 2-4 2-4Z"/>',
+  grad: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18" opacity=".5"/><path d="M9 3v18M15 3v18" opacity=".3"/>',
+  text: '<path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/>',
+  shape: '<rect x="3" y="11" width="9" height="9" rx="1"/><circle cx="16" cy="8" r="5"/>',
+  eyedrop: '<path d="m19 5-2-2-4 4-1-1-2 2 6 6 2-2-1-1 4-4-2-2Z"/><path d="m13 9-8 8v3h3l8-8"/>',
+  hand: '<path d="M8 13V5a1.5 1.5 0 0 1 3 0v7"/><path d="M11 11V3.5a1.5 1.5 0 0 1 3 0V11"/><path d="M14 11V5a1.5 1.5 0 0 1 3 0v8"/><path d="M17 9a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-7 7h-1a7 7 0 0 1-6-3l-3-5a1.5 1.5 0 0 1 2.5-1.6L8 14"/>'
+};
+const TOOL_LIST = [
+  ['move', 'Move', 'V', 'Move Tool (V): drag to move a layer. Drag the corner dot to resize, the top dot to rotate. Tap a layer to select it.'],
+  ['select', 'Select', 'M', 'Marquee/Lasso (M, L): select an area. Painting, fills and filters then only affect the selection.'],
+  ['crop', 'Crop', 'C', 'Crop Tool (C): crops the selected photo. Drag the corners, then tap Apply. Switch to Whole design to crop the canvas.'],
+  ['brush', 'Brush', 'B', 'Brush Tool (B): paint on the selected layer. Two fingers zoom and pan.'],
+  ['eraser', 'Eraser', 'E', 'Eraser Tool (E): erase pixels on the selected layer.'],
+  ['clone', 'Clone', 'S', 'Clone Stamp (S): tap "Set source", tap where to copy from, then paint elsewhere.'],
+  ['dodge', 'Dodge', 'O', 'Dodge/Burn (O): brush to lighten or darken parts of a photo.'],
+  ['fill', 'Fill', 'G', 'Paint Bucket (G): tap to fill an area of similar color.'],
+  ['grad', 'Gradient', 'G', 'Gradient Tool (G): drag across the layer to draw a gradient.'],
+  ['text', 'Text', 'T', 'Type Tool (T): tap the canvas to add text. Tap existing text to edit it.'],
+  ['shape', 'Shape', 'U', 'Shape Tools (U): drag to draw a shape layer.'],
+  ['eyedrop', 'Picker', 'I', 'Eyedropper (I): tap to pick a color.'],
+  ['hand', 'Hand', 'H', 'Hand Tool (H): drag to pan. Pinch to zoom. Double-tap to fit.']
+];
+
+const Tools = {
+  overlay: null,
+  drag: null,
+  cloneSrc: null, cloneSetting: false,
+  crop: null,
+  lassoPts: null,
+  preview: null
+};
+
+/* ---------- pointer routing ---------- */
+const ptrs = new Map();
+let gesture = null, toolActive = false, lastTap = 0;
+
+function localPt(e) { const r = view.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+
+view.addEventListener('pointerdown', e => {
+  if (!S.doc) return;
+  view.setPointerCapture(e.pointerId);
+  ptrs.set(e.pointerId, localPt(e));
+  if (ptrs.size === 2) {
+    // cancel tool action and start pinch
+    if (toolActive) { cancelTool(); toolActive = false; }
+    const [a, b] = [...ptrs.values()];
+    gesture = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, z: S.view.zoom, px: S.view.px, py: S.view.py };
+    return;
+  }
+  if (ptrs.size > 2) return;
+  const now = Date.now();
+  if (now - lastTap < 280 && (S.tool === 'hand' || S.tool === 'move') && !hitHandle(localPt(e))) { lastTap = 0; fitView(); return; }
+  lastTap = now;
+  toolActive = true;
+  const p = localPt(e);
+  toolDown(p, toDoc(p.x, p.y), e);
+});
+view.addEventListener('pointermove', e => {
+  if (!S.doc) return;
+  const p = localPt(e);
+  if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, p);
+  if (gesture && ptrs.size >= 2) {
+    const [a, b] = [...ptrs.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+    const z = clamp(gesture.z * d / gesture.d, 0.03, 32);
+    // keep doc point under initial center fixed, then follow pan
+    const dx = (gesture.cx - gesture.px) / gesture.z, dy = (gesture.cy - gesture.py) / gesture.z;
+    S.view.zoom = z; S.view.px = cx - dx * z; S.view.py = cy - dy * z;
+    markDirty(true);
+    return;
+  }
+  Tools.hover = toDoc(p.x, p.y); Tools.hoverS = p;
+  if (toolActive) {
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ce of evs) { const q = localPt(ce); toolMove(q, toDoc(q.x, q.y), ce); }
+  } else if (['brush', 'eraser', 'clone', 'dodge'].includes(S.tool)) markDirty(true);
+});
+function endPtr(e) {
+  if (!ptrs.has(e.pointerId)) return;
+  ptrs.delete(e.pointerId);
+  if (gesture) { if (ptrs.size < 2) gesture = null; if (ptrs.size === 0) toolActive = false; return; }
+  if (toolActive) { const p = localPt(e); toolUp(p, toDoc(p.x, p.y), e); toolActive = false; }
+}
+view.addEventListener('pointerup', endPtr);
+view.addEventListener('pointercancel', e => { if (toolActive) cancelTool(); toolActive = false; ptrs.delete(e.pointerId); gesture = null; });
+view.addEventListener('pointerleave', () => { if (!toolActive) { Tools.hover = null; markDirty(true); } });
+view.addEventListener('wheel', e => {
+  e.preventDefault();
+  const p = localPt(e);
+  if (e.ctrlKey || e.metaKey || !e.shiftKey) {
+    const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
+    zoomAt(p, S.view.zoom * f);
+  } else { S.view.px -= e.deltaX; S.view.py -= e.deltaY; markDirty(true); }
+}, { passive: false });
+function zoomAt(p, z) {
+  z = clamp(z, 0.03, 32);
+  const d = toDoc(p.x, p.y);
+  S.view.zoom = z; S.view.px = p.x - d.x * z; S.view.py = p.y - d.y * z; markDirty(true);
+}
+
+/* ---------- helpers ---------- */
+function needLayer(allowLockedCheck = true) {
+  const L = curLayer();
+  if (!L) return null;
+  if (!L.visible) { toast('This layer is hidden. Show it first.'); return null; }
+  if (allowLockedCheck && L.locked) { toast('This layer is locked'); return null; }
+  return L;
+}
+function needRaster(action) {
+  const L = needLayer();
+  if (!L) return null;
+  if (S.editMask) return L;
+  if (L.type !== 'raster') {
+    UI.confirm(`${action} needs a pixel layer. Rasterize "${L.name}"? Text and shapes will no longer be editable.`, 'Rasterize', () => { rasterize(L); });
+    return null;
+  }
+  return L;
+}
+
+/* ---------- brush engine ---------- */
+const stampCache = {};
+function brushStamp(size, hard, color) {
+  const key = size + '|' + hard + '|' + color;
+  if (stampCache[key]) return stampCache[key];
+  const s = Math.max(1, Math.ceil(size)), c = mkCanvas(s, s), x = c.getContext('2d');
+  const r = s / 2, g = x.createRadialGradient(r, r, 0, r, r, r);
+  const { r: R, g: G, b: B } = hexToRgb(color);
+  g.addColorStop(0, `rgba(${R},${G},${B},1)`);
+  g.addColorStop(clamp(hard, 0, 0.99), `rgba(${R},${G},${B},1)`);
+  g.addColorStop(1, `rgba(${R},${G},${B},0)`);
+  x.fillStyle = g; x.fillRect(0, 0, s, s);
+  const keys = Object.keys(stampCache); if (keys.length > 40) delete stampCache[keys[0]];
+  return stampCache[key] = c;
+}
+
+let stroke = null;
+function startStroke(L, p, e, kind) {
+  const o = S.opt[kind];
+  const target = S.editMask ? 'mask' : 'pixels';
+  if (target === 'mask' && !L.mask) editMaskCanvas(L);
+  const size = layerSize(L);
+  const W = target === 'mask' ? L.mask.width : size.w, H = target === 'mask' ? L.mask.height : size.h;
+  const buf = mkCanvas(W, H);
+  stroke = { L, kind, target, buf, last: null, acc: 0, o, scaleF: 1 / Math.max(0.01, Math.abs(L.sx)) };
+  let color = S.fg, op = 'source-over';
+  if (target === 'mask') {
+    // painting black hides, white reveals (like Photoshop)
+    const { r, g, b } = hexToRgb(S.fg);
+    const lum = (r * 0.3 + g * 0.59 + b * 0.11);
+    const hide = kind === 'eraser' ? lum >= 128 : lum < 128;
+    color = '#ffffff'; op = hide ? 'destination-out' : 'source-over';
+    pushHistory();
+    stroke.maskOp = op;
+    stroke.maskBase = L.mask;
+  } else {
+    if (kind === 'eraser') { color = '#000000'; op = 'destination-out'; }
+    L._stroke = buf; L._strokeAlpha = o.opacity; L._strokeOp = op;
+  }
+  stroke.color = color; stroke.op = op;
+  if (kind === 'clone') {
+    if (!Tools.cloneSrc) { toast('Tap "Set source" first, then tap the area to copy from'); stroke = null; L._stroke = null; return; }
+    stroke.snap = cloneCanvas(L.canvas);
+    stroke.offset = null;
+  }
+  if (kind === 'dodge') { stroke.snap = cloneCanvas(L.canvas); L._stroke = null; }
+  strokeTo(p, e);
+}
+function strokePoint(p) {
+  const L = stroke.L;
+  if (stroke.target === 'mask') return docToMask(L, p.x, p.y);
+  return docToLocal(L, p.x, p.y);
+}
+function strokeTo(dp, e) {
+  if (!stroke) return;
+  const q = strokePoint(dp);
+  const pr = e && e.pointerType === 'pen' && e.pressure ? clamp(e.pressure * 1.6, 0.15, 1.4) : 1;
+  const size = Math.max(1, stroke.o.size * stroke.scaleF * pr);
+  const spacing = Math.max(1, size * 0.12);
+  const bx = stroke.buf.getContext('2d');
+  if (stroke.kind === 'clone' && !stroke.offset) {
+    const src = docToLocal(stroke.L, Tools.cloneSrc.x, Tools.cloneSrc.y);
+    stroke.offset = { x: src.x - q.x, y: src.y - q.y };
+  }
+  const dab = (x, y) => {
+    if (stroke.kind === 'clone') {
+      bx.save(); bx.beginPath(); bx.arc(x, y, size / 2, 0, Math.PI * 2); bx.clip();
+      bx.drawImage(stroke.snap, -stroke.offset.x, -stroke.offset.y);
+      bx.restore();
+    } else if (stroke.kind === 'dodge') {
+      dodgeDab(x, y, size);
+    } else {
+      const st = brushStamp(size, stroke.o.hard, stroke.color);
+      bx.drawImage(st, x - size / 2, y - size / 2, size, size);
+    }
+  };
+  if (!stroke.last) dab(q.x, q.y);
+  else {
+    const dx = q.x - stroke.last.x, dy = q.y - stroke.last.y, d = Math.hypot(dx, dy);
+    let t = stroke.acc;
+    while (t <= d) { dab(stroke.last.x + dx * t / d, stroke.last.y + dy * t / d); t += spacing; }
+    stroke.acc = t - d;
+  }
+  stroke.last = q;
+  if (stroke.target === 'mask') {
+    // live mask preview: compose base mask + buffer
+    const m = mkCanvasCached(stroke.maskBase.width, stroke.maskBase.height);
+    const mx = m.getContext('2d'); mx.globalCompositeOperation = 'copy'; mx.drawImage(stroke.maskBase, 0, 0);
+    mx.globalCompositeOperation = stroke.maskOp; mx.globalAlpha = stroke.o.opacity || 1; mx.drawImage(stroke.buf, 0, 0);
+    mx.globalAlpha = 1; mx.globalCompositeOperation = 'source-over';
+    stroke.L.mask = m;
+  }
+  markDirty();
+}
+let _mc = null;
+function mkCanvasCached(w, h) { if (!_mc || _mc.width !== w || _mc.height !== h) _mc = mkCanvas(w, h); return _mc; }
+
+function dodgeDab(x, y, size) {
+  const L = stroke.L, c = L.canvas.getContext('2d');
+  const s = Math.ceil(size), x0 = Math.floor(x - s / 2), y0 = Math.floor(y - s / 2);
+  const w = L.canvas.width, h = L.canvas.height;
+  const ix = Math.max(0, x0), iy = Math.max(0, y0), iw = Math.min(w, x0 + s) - ix, ih = Math.min(h, y0 + s) - iy;
+  if (iw <= 0 || ih <= 0) return;
+  const id = c.getImageData(ix, iy, iw, ih), d = id.data;
+  const str = S.opt.dodge.strength * 0.25, mode = S.opt.dodge.mode, r2 = (s / 2) ** 2;
+  for (let j = 0; j < ih; j++) for (let i = 0; i < iw; i++) {
+    const px = ix + i - x, py = iy + j - y, dd = px * px + py * py;
+    if (dd > r2) continue;
+    const f = str * (1 - Math.sqrt(dd / r2));
+    const k = (j * iw + i) * 4;
+    for (let ch = 0; ch < 3; ch++) {
+      const v = d[k + ch];
+      d[k + ch] = mode === 'dodge' ? v + (255 - v) * f : mode === 'burn' ? v * (1 - f) : v;
+    }
+    if (mode === 'sponge') { const g = (d[k] + d[k + 1] + d[k + 2]) / 3; for (let ch = 0; ch < 3; ch++) d[k + ch] = d[k + ch] + (g - d[k + ch]) * f * 2; }
+  }
+  c.putImageData(id, ix, iy);
+}
+
+function endStroke() {
+  if (!stroke) return;
+  const L = stroke.L;
+  if (stroke.target === 'mask') {
+    const m = mkCanvas(stroke.maskBase.width, stroke.maskBase.height), mx = m.getContext('2d');
+    mx.drawImage(stroke.maskBase, 0, 0);
+    // selection limits mask painting
+    let buf = stroke.buf;
+    if (S.sel) { const b2 = cloneCanvas(buf); clipToSelection(b2.getContext('2d'), L, true); buf = b2; }
+    mx.globalCompositeOperation = stroke.maskOp; mx.globalAlpha = stroke.o.opacity || 1; mx.drawImage(buf, 0, 0);
+    L.mask = m;
+  } else if (stroke.kind === 'dodge') {
+    // canvas already modified in place on the clone made at start
+  } else {
+    const before = L.canvas;
+    const c = cloneCanvas(before), cx = c.getContext('2d');
+    const buf = stroke.buf;
+    clipToSelection(buf.getContext('2d'), L);
+    cx.globalAlpha = stroke.o.opacity; cx.globalCompositeOperation = stroke.op;
+    cx.drawImage(buf, 0, 0);
+    L._stroke = null;
+    L.canvas = c;
+  }
+  stroke = null;
+  markDirty(); scheduleAutosave();
+}
+
+/* ---------- tool handlers ---------- */
+function hitHandle(sp) {
+  if (S.tool !== 'move') return null;
+  const L = curLayer(); if (!L || L.locked) return null;
+  const hs = handles(L);
+  for (const h of hs) if (Math.hypot(h.x - sp.x, h.y - sp.y) < 22) return h;
+  return null;
+}
+function handles(L) {
+  const c = layerCorners(L).map(p => toScreen(p.x, p.y));
+  const topMid = { x: (c[0].x + c[1].x) / 2, y: (c[0].y + c[1].y) / 2 };
+  const ang = Math.atan2(c[1].y - c[0].y, c[1].x - c[0].x) - Math.PI / 2;
+  const rot = { x: topMid.x + Math.cos(ang) * 34, y: topMid.y + Math.sin(ang) * 34 };
+  return [
+    { k: 'scale', i: 2, x: c[2].x, y: c[2].y }, { k: 'scale', i: 0, x: c[0].x, y: c[0].y },
+    { k: 'scale', i: 1, x: c[1].x, y: c[1].y }, { k: 'scale', i: 3, x: c[3].x, y: c[3].y },
+    { k: 'sx', x: (c[1].x + c[2].x) / 2, y: (c[1].y + c[2].y) / 2 },
+    { k: 'sy', x: (c[2].x + c[3].x) / 2, y: (c[2].y + c[3].y) / 2 },
+    { k: 'rot', x: rot.x, y: rot.y, top: topMid }
+  ];
+}
+
+function toolDown(sp, p, e) {
+  const t = S.tool, D = Tools;
+  if (e.button === 1 || t === 'hand') { D.drag = { kind: 'pan', sx: sp.x, sy: sp.y, px: S.view.px, py: S.view.py }; return; }
+  if (t === 'move') {
+    const h = hitHandle(sp);
+    let L = curLayer();
+    if (h) {
+      pushHistory();
+      const c = toScreen(L.x, L.y);
+      D.drag = { kind: h.k, L, cx: c.x, cy: c.y, d0: Math.hypot(sp.x - c.x, sp.y - c.y), sx: L.sx, sy: L.sy, rot: L.rot, a0: Math.atan2(sp.y - c.y, sp.x - c.x), p0: p, x: L.x, y: L.y };
+      return;
+    }
+    if (S.opt.move.auto) {
+      const hit = hitLayer(p.x, p.y);
+      if (hit && hit !== L) { S.doc.selId = hit.id; S.editMask = false; L = hit; UI.refreshAll(); }
+    }
+    if (!L || L.locked) { if (L && L.locked) toast('Layer is locked'); D.drag = { kind: 'pan', sx: sp.x, sy: sp.y, px: S.view.px, py: S.view.py }; return; }
+    pushHistory();
+    D.drag = { kind: 'move', L, p0: p, x: L.x, y: L.y, maskMove: false };
+    return;
+  }
+  if (t === 'select') {
+    if (S.opt.select.shape === 'wand') { colorRangeSelect(p, S.opt.fill.tol); toolActive = false; return; }
+    if (S.opt.select.shape === 'lasso') { D.lassoPts = [p]; D.drag = { kind: 'lasso' }; }
+    else D.drag = { kind: 'marquee', p0: p, p1: p };
+    return;
+  }
+  if (t === 'crop') {
+    if (S.opt.crop.target === 'layer' && !cropLayer()) {
+      const L = curLayer();
+      if (L && L.type !== 'raster') UI.confirm(`Cropping "${L.name}" needs it as pixels. Rasterize it? Or switch Crop to Whole design.`, 'Rasterize', () => { rasterize(L); initCrop(); markDirty(true); });
+      else toast('Select a photo layer to crop, or switch to Whole design');
+      toolActive = false; return;
+    }
+    const cl = cropLayer();
+    if (!D.crop || D.crop.lid !== (cl ? cl.id : null)) initCrop();
+    const P = cropFromDoc(p), c = D.crop;
+    const cs = cropQuad(c);
+    for (let i = 0; i < 4; i++) if (Math.hypot(sp.x - cs[i].x, sp.y - cs[i].y) < 28) { D.drag = { kind: 'cropCorner', i, c0: { ...c } }; return; }
+    if (P.x > c.x && P.x < c.x + c.w && P.y > c.y && P.y < c.y + c.h) { D.drag = { kind: 'cropMove', p0: P, c0: { ...c } }; return; }
+    D.drag = { kind: 'cropNew', p0: P, c0: { ...c } };
+    return;
+  }
+  if (t === 'brush' && Tools.hintMode && Tools.cutoutRefine && curLayer() && curLayer().id === Tools.cutoutRefine) {
+    const L = curLayer(), q = docToLocal(L, p.x, p.y);
+    D.drag = { kind: 'hint', L, last: q }; Cutout.paintHint(L, q, q);
+    return;
+  }
+  if (t === 'brush' || t === 'eraser') {
+    const L = needRaster(t === 'brush' ? 'The Brush' : 'The Eraser'); if (!L) { toolActive = false; return; }
+    if (!S.editMask) { pushHistory(); }
+    startStroke(L, p, e, t);
+    return;
+  }
+  if (t === 'clone') {
+    if (Tools.cloneSetting) { Tools.cloneSrc = p; Tools.cloneSetting = false; UI.renderOpts(); toast('Source set. Now paint where you want the copy.'); markDirty(true); toolActive = false; return; }
+    const L = needRaster('Clone Stamp'); if (!L) { toolActive = false; return; }
+    if (S.editMask) { toast('Clone works on pixels, not masks'); toolActive = false; return; }
+    pushHistory();
+    startStroke(L, p, e, 'clone');
+    if (!stroke) toolActive = false;
+    return;
+  }
+  if (t === 'dodge') {
+    const L = needRaster('Dodge/Burn'); if (!L) { toolActive = false; return; }
+    if (S.editMask) { toast('Dodge/Burn works on pixels'); toolActive = false; return; }
+    editRaster(L);
+    startStroke(L, p, e, 'dodge');
+    return;
+  }
+  if (t === 'fill') { doFill(p); toolActive = false; return; }
+  if (t === 'grad') {
+    const L = needRaster('The Gradient'); if (!L) { toolActive = false; return; }
+    D.drag = { kind: 'grad', p0: p, p1: p, L };
+    return;
+  }
+  if (t === 'eyedrop') { pickColor(p); D.drag = { kind: 'pick' }; return; }
+  if (t === 'text') {
+    const hit = hitLayer(p.x, p.y);
+    if (hit && hit.type === 'text') { S.doc.selId = hit.id; UI.refreshAll(); UI.openText(hit); toolActive = false; return; }
+    UI.openText(null, p);
+    toolActive = false;
+    return;
+  }
+  if (t === 'shape') { D.drag = { kind: 'shape', p0: p, p1: p }; return; }
+}
+
+function toolMove(sp, p, e) {
+  const D = Tools, d = D.drag;
+  if (stroke) { strokeTo(p, e); return; }
+  if (!d) { if (S.tool === 'eyedrop') pickColor(p); return; }
+  if (d.kind === 'hint') { const q = docToLocal(d.L, p.x, p.y); Cutout.paintHint(d.L, d.last, q); d.last = q; return; }
+  if (d.kind === 'pan') { S.view.px = d.px + sp.x - d.sx; S.view.py = d.py + sp.y - d.sy; markDirty(true); return; }
+  if (d.kind === 'pick') { pickColor(p); return; }
+  if (d.kind === 'move') {
+    let nx = d.x + p.x - d.p0.x, ny = d.y + p.y - d.p0.y;
+    // snapping to canvas center
+    const snap = 8 / S.view.zoom;
+    D.guides = [];
+    if (Math.abs(nx - S.doc.w / 2) < snap) { nx = S.doc.w / 2; D.guides.push('v'); }
+    if (Math.abs(ny - S.doc.h / 2) < snap) { ny = S.doc.h / 2; D.guides.push('h'); }
+    d.L.x = nx; d.L.y = ny; markDirty(); return;
+  }
+  if (d.kind === 'scale') {
+    const dist = Math.hypot(sp.x - d.cx, sp.y - d.cy);
+    const f = Math.max(0.01, dist / Math.max(1, d.d0));
+    d.L.sx = d.sx * f; d.L.sy = d.sy * f; markDirty(); UI.layersDirty(); return;
+  }
+  if (d.kind === 'sx' || d.kind === 'sy') {
+    // stretch along local axis
+    const a = d.rot * DEG + (d.kind === 'sy' ? Math.PI / 2 : 0);
+    const proj0 = (Math.cos(a) * (d.p0.x - d.x) + Math.sin(a) * (d.p0.y - d.y));
+    const proj = (Math.cos(a) * (p.x - d.x) + Math.sin(a) * (p.y - d.y));
+    const f = proj0 ? proj / proj0 : 1;
+    if (d.kind === 'sx') d.L.sx = d.sx * (Math.abs(f) < 0.01 ? 0.01 : f); else d.L.sy = d.sy * (Math.abs(f) < 0.01 ? 0.01 : f);
+    markDirty(); return;
+  }
+  if (d.kind === 'rot') {
+    const a = Math.atan2(sp.y - d.cy, sp.x - d.cx);
+    let r = d.rot + (a - d.a0) / DEG;
+    const snapped = Math.round(r / 15) * 15;
+    if (Math.abs(r - snapped) < 3) r = snapped;
+    d.L.rot = ((r % 360) + 540) % 360 - 180; markDirty(); return;
+  }
+  if (d.kind === 'marquee') { d.p1 = p; markDirty(true); return; }
+  if (d.kind === 'lasso') { D.lassoPts.push(p); markDirty(true); return; }
+  if (d.kind === 'shape' || d.kind === 'grad') { d.p1 = p; markDirty(true); return; }
+  if (d.kind === 'cropNew' || d.kind === 'cropMove' || d.kind === 'cropCorner') {
+    const P = cropFromDoc(p), bd = cropBounds(), CL = cropLayer();
+    const rH = w => { const r = S.opt.crop.ratio; if (!r) return null; const kx = CL ? Math.abs(CL.sx) : 1, ky = CL ? Math.abs(CL.sy) : 1; return Math.abs(w) * kx / (r * ky); };
+    let rc;
+    if (d.kind === 'cropNew') { let w = P.x - d.p0.x, h = P.y - d.p0.y; const hh = rH(w); if (hh != null) h = Math.sign(h || 1) * hh; rc = normRect(d.p0.x, d.p0.y, w, h); }
+    else if (d.kind === 'cropMove') { rc = { ...d.c0, x: d.c0.x + P.x - d.p0.x, y: d.c0.y + P.y - d.p0.y }; rc.x = clamp(rc.x, 0, bd.w - rc.w); rc.y = clamp(rc.y, 0, bd.h - rc.h); }
+    else { const c0 = d.c0, opp = [[c0.x + c0.w, c0.y + c0.h], [c0.x, c0.y + c0.h], [c0.x, c0.y], [c0.x + c0.w, c0.y]][d.i]; let w = P.x - opp[0], h = P.y - opp[1]; const hh = rH(w); if (hh != null) h = Math.sign(h || 1) * hh; rc = normRect(opp[0], opp[1], w, h); }
+    const x0 = Math.max(0, rc.x), y0 = Math.max(0, rc.y), x1 = Math.min(bd.w, rc.x + rc.w), y1 = Math.min(bd.h, rc.y + rc.h);
+    if (x1 - x0 > 2 && y1 - y0 > 2) D.crop = { x: x0, y: y0, w: x1 - x0, h: y1 - y0, lid: d.c0.lid };
+    markDirty(true); return;
+  }
+}
+function normRect(x, y, w, h) { return { x: w < 0 ? x + w : x, y: h < 0 ? y + h : y, w: Math.abs(w), h: Math.abs(h) }; }
+
+function toolUp(sp, p, e) {
+  const D = Tools, d = D.drag;
+  if (stroke) { endStroke(); return; }
+  D.drag = null; D.guides = [];
+  if (!d) return;
+  if (d.kind === 'move' || d.kind === 'scale' || d.kind === 'rot' || d.kind === 'sx' || d.kind === 'sy') { UI.refreshAll(); scheduleAutosave(); return; }
+  if (d.kind === 'marquee') {
+    const r = normRect(d.p0.x, d.p0.y, d.p1.x - d.p0.x, d.p1.y - d.p0.y);
+    if (r.w < 2 / S.view.zoom && r.h < 2 / S.view.zoom) { if (S.opt.select.op === 'new' && S.sel) { pushHistory(); setSelection(null); toast('Deselected'); } return; }
+    applySelShape(ctx => { ctx.beginPath(); S.opt.select.shape === 'ellipse' ? ctx.ellipse(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, r.h / 2, 0, 0, Math.PI * 2) : ctx.rect(r.x, r.y, r.w, r.h); ctx.fill(); });
+    return;
+  }
+  if (d.kind === 'lasso') {
+    const pts = D.lassoPts; D.lassoPts = null;
+    if (pts.length < 3) return;
+    applySelShape(ctx => { ctx.beginPath(); pts.forEach((q, i) => i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)); ctx.closePath(); ctx.fill(); });
+    return;
+  }
+  if (d.kind === 'shape') {
+    let r = normRect(d.p0.x, d.p0.y, d.p1.x - d.p0.x, d.p1.y - d.p0.y);
+    if (r.w < 4 / S.view.zoom && r.h < 4 / S.view.zoom) { const s = Math.min(S.doc.w, S.doc.h) * 0.3; r = { x: p.x - s / 2, y: p.y - s / 2, w: s, h: s }; }
+    const k = S.opt.shape.kind;
+    if (k === 'line') {
+      const dx = d.p1.x - d.p0.x, dy = d.p1.y - d.p0.y, len = Math.max(10, Math.hypot(dx, dy));
+      pushHistory();
+      const L = shapeLayer('line', len, Math.max(8, S.opt.shape.strokeW || 8) + 4, (d.p0.x + d.p1.x) / 2, (d.p0.y + d.p1.y) / 2);
+      L.rot = Math.atan2(dy, dx) / DEG; L.strokeW = Math.max(2, S.opt.shape.strokeW || 8);
+      addLayer(L);
+    } else {
+      pushHistory();
+      addLayer(shapeLayer(k, Math.max(4, r.w), Math.max(4, r.h), r.x + r.w / 2, r.y + r.h / 2));
+    }
+    S.tool = 'move'; UI.renderTools(); UI.renderOpts();
+    toast('Shape added. Switched to Move so you can adjust it.');
+    return;
+  }
+  if (d.kind === 'grad') { drawGradient(d.L, d.p0, d.p1); return; }
+  if (d.kind === 'hint') { Cutout.recompute(d.L); return; }
+}
+function cancelTool() {
+  if (stroke) {
+    const L = stroke.L; L._stroke = null;
+    if (stroke.target === 'mask') L.mask = stroke.maskBase;
+    stroke = null;
+    if (S.history.length) { restore(S.history.pop()); }
+  }
+  const d = Tools.drag;
+  if (d && (d.kind === 'move' || d.kind === 'scale' || d.kind === 'rot')) { if (S.history.length) restore(S.history.pop()); }
+  Tools.drag = null; Tools.lassoPts = null;
+  markDirty();
+}
+
+/* ---------- selection ops ---------- */
+function applySelShape(draw) {
+  pushHistory();
+  const W = S.doc.w, H = S.doc.h, op = S.opt.select.op;
+  const m = mkCanvas(W, H), x = m.getContext('2d');
+  if (op !== 'new' && S.sel) x.drawImage(S.sel, 0, 0);
+  x.fillStyle = '#fff';
+  x.globalCompositeOperation = op === 'sub' ? 'destination-out' : op === 'int' ? 'destination-in' : 'source-over';
+  if (op === 'int' && !S.sel) x.globalCompositeOperation = 'source-over';
+  draw(x);
+  setSelection(m);
+  if (selIsEmpty()) setSelection(null);
+}
+function selectAll() { pushHistory(); const m = mkCanvas(S.doc.w, S.doc.h), x = m.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, S.doc.w, S.doc.h); setSelection(m); }
+function deselect() { if (!S.sel) return; pushHistory(); setSelection(null); }
+function invertSel() {
+  pushHistory();
+  const m = mkCanvas(S.doc.w, S.doc.h), x = m.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, S.doc.w, S.doc.h);
+  if (S.sel) { x.globalCompositeOperation = 'destination-out'; x.drawImage(S.sel, 0, 0); }
+  setSelection(m); if (selIsEmpty()) setSelection(null);
+}
+function featherSel(r) {
+  if (!S.sel) return;
+  pushHistory();
+  setSelection(blurCanvas(S.sel, r));
+}
+function selectLayerPixels(L) {
+  pushHistory();
+  const img = layerImage(L, 0, S.doc.w, S.doc.h, false);
+  setSelection(cloneCanvas(img));
+}
+function colorRangeSelect(p, tol) {
+  // magic wand on composite
+  renderComp();
+  const W = S.doc.w, H = S.doc.h;
+  const d = comp.getContext('2d').getImageData(0, 0, W, H).data;
+  const mask = floodMask(d, W, H, Math.floor(p.x), Math.floor(p.y), tol, true);
+  if (!mask) return;
+  applySelShape(x => { const id = x.createImageData(W, H); for (let i = 0; i < W * H; i++) if (mask[i]) { id.data[i * 4 + 3] = 255; id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = 255; } const t = mkCanvas(W, H); t.getContext('2d').putImageData(id, 0, 0); x.drawImage(t, 0, 0); });
+}
+function deleteSelection() {
+  const L = curLayer();
+  if (!L) return;
+  if (!S.sel) { toast('Make a selection first'); return; }
+  if (L.type !== 'raster') { toast('Rasterize the layer to delete pixels'); return; }
+  const c = editRaster(L), x = c.getContext('2d');
+  const s = layerSize(L);
+  x.save();
+  x.setTransform(new DOMMatrix().translateSelf(s.w / 2, s.h / 2).multiplySelf(layerMatrix(L).inverse()));
+  x.globalCompositeOperation = 'destination-out'; x.drawImage(S.sel, 0, 0);
+  x.restore();
+  markDirty(); toast('Deleted selected pixels');
+}
+function fillSelection(color) {
+  const L = curLayer();
+  if (!L || L.type !== 'raster') { toast('Select a pixel layer'); return; }
+  const c = editRaster(L), x = c.getContext('2d');
+  const s = layerSize(L);
+  const f = mkCanvas(S.doc.w, S.doc.h), fx = f.getContext('2d');
+  fx.fillStyle = color; fx.fillRect(0, 0, S.doc.w, S.doc.h);
+  if (S.sel) { fx.globalCompositeOperation = 'destination-in'; fx.drawImage(S.sel, 0, 0); }
+  x.save();
+  x.setTransform(new DOMMatrix().translateSelf(s.w / 2, s.h / 2).multiplySelf(layerMatrix(L).inverse()));
+  x.drawImage(f, 0, 0);
+  x.restore();
+  markDirty();
+}
+function layerViaCopy(cut) {
+  const L = curLayer();
+  if (!L) return;
+  if (!S.sel) { duplicateLayer(L); return; }
+  pushHistory();
+  const img = layerImage(L, 0, S.doc.w, S.doc.h, false);
+  const N = rasterLayer(L.name + (cut ? ' cut' : ' copy'));
+  const nx = N.canvas.getContext('2d');
+  nx.drawImage(img, 0, 0);
+  nx.globalCompositeOperation = 'destination-in'; nx.drawImage(S.sel, 0, 0);
+  if (cut && L.type === 'raster') {
+    L.canvas = cloneCanvas(L.canvas);
+    const x = L.canvas.getContext('2d'), s = layerSize(L);
+    x.setTransform(new DOMMatrix().translateSelf(s.w / 2, s.h / 2).multiplySelf(layerMatrix(L).inverse()));
+    x.globalCompositeOperation = 'destination-out'; x.drawImage(S.sel, 0, 0);
+  }
+  setSelection(null, true);
+  addLayer(N, true, L);
+  toast(cut ? 'Layer via Cut' : 'Layer via Copy');
+}
+
+/* ---------- fill ---------- */
+function floodMask(d, W, H, sx, sy, tol, contiguous) {
+  if (sx < 0 || sy < 0 || sx >= W || sy >= H) return null;
+  const i0 = (sy * W + sx) * 4;
+  const r0 = d[i0], g0 = d[i0 + 1], b0 = d[i0 + 2], a0 = d[i0 + 3];
+  const t = tol * 4;
+  const match = i => Math.abs(d[i] - r0) + Math.abs(d[i + 1] - g0) + Math.abs(d[i + 2] - b0) + Math.abs(d[i + 3] - a0) <= t;
+  const mask = new Uint8Array(W * H);
+  if (!contiguous) { for (let i = 0; i < W * H; i++) if (match(i * 4)) mask[i] = 1; return mask; }
+  const stack = [sx, sy];
+  while (stack.length) {
+    const y = stack.pop(), x0 = stack.pop();
+    let x = x0;
+    while (x >= 0 && !mask[y * W + x] && match((y * W + x) * 4)) x--;
+    x++;
+    let up = false, dn = false;
+    while (x < W && !mask[y * W + x] && match((y * W + x) * 4)) {
+      mask[y * W + x] = 1;
+      if (y > 0) { const m = !mask[(y - 1) * W + x] && match(((y - 1) * W + x) * 4); if (m && !up) { stack.push(x, y - 1); up = true; } else if (!m) up = false; }
+      if (y < H - 1) { const m = !mask[(y + 1) * W + x] && match(((y + 1) * W + x) * 4); if (m && !dn) { stack.push(x, y + 1); dn = true; } else if (!m) dn = false; }
+      x++;
+    }
+  }
+  return mask;
+}
+function doFill(p) {
+  const L = needRaster('The Paint Bucket'); if (!L) return;
+  if (S.editMask) { fillMaskAt(L); return; }
+  const q = docToLocal(L, p.x, p.y);
+  const W = L.canvas.width, H = L.canvas.height;
+  const src = L.canvas.getContext('2d').getImageData(0, 0, W, H);
+  const mask = floodMask(src.data, W, H, Math.floor(q.x), Math.floor(q.y), S.opt.fill.tol, S.opt.fill.contiguous);
+  if (!mask) { toast('Tap inside the layer'); return; }
+  const c = editRaster(L), x = c.getContext('2d');
+  const fillC = mkCanvas(W, H), fx = fillC.getContext('2d');
+  const id = fx.createImageData(W, H), o = id.data;
+  const { r, g, b } = hexToRgb(S.fg);
+  for (let i = 0; i < W * H; i++) if (mask[i]) { o[i * 4] = r; o[i * 4 + 1] = g; o[i * 4 + 2] = b; o[i * 4 + 3] = 255; }
+  fx.putImageData(id, 0, 0);
+  clipToSelection(fx, L);
+  x.drawImage(fillC, 0, 0);
+  markDirty();
+}
+function fillMaskAt(L) {
+  const m = editMaskCanvas(L), x = m.getContext('2d');
+  const { r, g, b } = hexToRgb(S.fg);
+  const hide = (r * 0.3 + g * 0.59 + b * 0.11) < 128;
+  const f = mkCanvas(m.width, m.height), fx = f.getContext('2d');
+  fx.fillStyle = '#fff'; fx.fillRect(0, 0, m.width, m.height);
+  clipToSelection(fx, L, true);
+  x.globalCompositeOperation = hide ? 'destination-out' : 'source-over'; x.drawImage(f, 0, 0);
+  markDirty();
+}
+
+/* ---------- gradient ---------- */
+function drawGradient(L, p0, p1) {
+  if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 2) return;
+  const o = S.opt.grad;
+  const mkGrad = (x, a, b) => {
+    let g;
+    if (o.type === 'radial') g = x.createRadialGradient(a.x, a.y, 0, a.x, a.y, Math.hypot(b.x - a.x, b.y - a.y));
+    else g = x.createLinearGradient(a.x, a.y, b.x, b.y);
+    if (o.mode === 'fgbg') { g.addColorStop(0, S.fg); g.addColorStop(1, S.bg); }
+    else if (o.mode === 'fgclear') { g.addColorStop(0, S.fg); g.addColorStop(1, hexA(S.fg, 0)); }
+    else if (o.mode === 'sunset') { ['#2b1055', '#7597de', '#ff7e5f', '#feb47b'].forEach((c, i) => g.addColorStop(i / 3, c)); }
+    else if (o.mode === 'neon') { ['#ff00cc', '#3333ff', '#00e5ff'].forEach((c, i) => g.addColorStop(i / 2, c)); }
+    else if (o.mode === 'gold') { ['#7a5a12', '#f7e08b', '#b8862b', '#fff3b0', '#8a6a1a'].forEach((c, i) => g.addColorStop(i / 4, c)); }
+    return g;
+  };
+  if (S.editMask) {
+    const m = editMaskCanvas(L), x = m.getContext('2d');
+    // mask gradient: fg position hidden → revealed (black to white)
+    x.globalCompositeOperation = 'copy';
+    const a = docToMask(L, p0.x, p0.y), b = docToMask(L, p1.x, p1.y);
+    const g = o.type === 'radial' ? x.createRadialGradient(a.x, a.y, 0, a.x, a.y, Math.hypot(b.x - a.x, b.y - a.y)) : x.createLinearGradient(a.x, a.y, b.x, b.y);
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(255,255,255,1)');
+    x.fillStyle = g; x.fillRect(0, 0, m.width, m.height);
+    markDirty(); return;
+  }
+  const c = editRaster(L), x = c.getContext('2d');
+  const s = layerSize(L);
+  const f = mkCanvas(s.w, s.h), fx = f.getContext('2d');
+  const a = docToLocal(L, p0.x, p0.y), b = docToLocal(L, p1.x, p1.y);
+  fx.fillStyle = mkGrad(fx, a, b); fx.fillRect(0, 0, s.w, s.h);
+  clipToSelection(fx, L);
+  x.drawImage(f, 0, 0);
+  markDirty();
+}
+
+/* ---------- eyedropper ---------- */
+function pickColor(p) {
+  const x = Math.floor(p.x), y = Math.floor(p.y);
+  if (x < 0 || y < 0 || x >= S.doc.w || y >= S.doc.h) return;
+  let d;
+  if (S.opt.eyedrop.all) d = comp.getContext('2d').getImageData(x, y, 1, 1).data;
+  else { const L = curLayer(); const img = layerImage(L, 0, S.doc.w, S.doc.h, false); d = img.getContext('2d').getImageData(x, y, 1, 1).data; }
+  if (d[3] === 0) return;
+  S.fg = rgbToHex(d[0], d[1], d[2]);
+  UI.renderSwatches();
+}
+
+/* ---------- crop (selected photo, or whole design) ---------- */
+function cropLayer() { if (S.opt.crop.target !== 'layer') return null; const L = curLayer(); return L && L.type === 'raster' && !L.locked ? L : null; }
+function cropBounds() { const L = cropLayer(); return L ? { w: L.canvas.width, h: L.canvas.height } : { w: S.doc.w, h: S.doc.h }; }
+function cropToDoc(x, y) { const L = cropLayer(); if (!L) return { x, y }; const s = layerSize(L); const q = layerMatrix(L).transformPoint(new DOMPoint(x - s.w / 2, y - s.h / 2)); return { x: q.x, y: q.y }; }
+function cropFromDoc(p) { const L = cropLayer(); return L ? docToLocal(L, p.x, p.y) : p; }
+function cropQuad(c) { return [[c.x, c.y], [c.x + c.w, c.y], [c.x + c.w, c.y + c.h], [c.x, c.y + c.h]].map(([x, y]) => { const d = cropToDoc(x, y); return toScreen(d.x, d.y); }); }
+function initCrop() { const b = cropBounds(), L = cropLayer(); Tools.crop = { x: 0, y: 0, w: b.w, h: b.h, lid: L ? L.id : null }; }
+function applyCrop() {
+  const c = Tools.crop;
+  if (!c || c.w < 2 || c.h < 2) { toast('Drag a crop box first'); return; }
+  const L = cropLayer();
+  const rx = Math.round(c.x), ry = Math.round(c.y), W = Math.round(c.w), H = Math.round(c.h);
+  if (L && c.lid === L.id) {
+    if (rx === 0 && ry === 0 && W === L.canvas.width && H === L.canvas.height) { toast('Drag the corners to choose what to keep'); return; }
+    pushHistory();
+    const center = cropToDoc(rx + W / 2, ry + H / 2);
+    const nc = mkCanvas(W, H); nc.getContext('2d').drawImage(L.canvas, -rx, -ry);
+    if (L.mask) { const m = mkCanvas(W, H); m.getContext('2d').drawImage(L.mask, -rx - (L.mask.width - L.canvas.width) / 2, -ry - (L.mask.height - L.canvas.height) / 2); L.mask = m; }
+    if (L._matte) { const m = mkCanvas(W, H); m.getContext('2d').drawImage(L._matte, -rx, -ry); L._matte = m; }
+    if (L._aiMatte) { const m = mkCanvas(W, H); m.getContext('2d').drawImage(L._aiMatte, -rx, -ry); L._aiMatte = m; }
+    if (L._origCanvas) { const m = mkCanvas(W, H); m.getContext('2d').drawImage(L._origCanvas, -rx, -ry); L._origCanvas = m; }
+    L._hints = null; L._baseMatte = null;
+    L.canvas = nc; L.x = center.x; L.y = center.y;
+    initCrop(); markDirty(); UI.refreshAll(); toast(`Photo cropped to ${W} × ${H}`);
+    return;
+  }
+  if (rx === 0 && ry === 0 && W === S.doc.w && H === S.doc.h) { toast('Drag the corners to choose what to keep'); return; }
+  pushHistory();
+  for (const X of S.doc.layers) { X.x -= rx; X.y -= ry; }
+  S.doc.w = W; S.doc.h = H;
+  setSelection(null, true);
+  initCrop();
+  fitView(); markDirty(); UI.refreshAll(); toast(`Design cropped to ${W} × ${H}`);
+}
+
+/* ---------- overlay drawing ---------- */
+Tools.overlay = function (c) {
+  const D = Tools, z = S.view.zoom;
+  const L = curLayer();
+  // layer bounds + handles in move tool
+  if (S.tool === 'move' && L && L.visible) {
+    const pts = layerCorners(L).map(p => toScreen(p.x, p.y));
+    c.save();
+    c.strokeStyle = '#f2542d'; c.lineWidth = 1.5;
+    c.beginPath(); pts.forEach((q, i) => i ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y)); c.closePath(); c.stroke();
+    if (!L.locked) {
+      for (const h of handles(L)) {
+        if (h.k === 'rot') { c.beginPath(); c.moveTo(h.top.x, h.top.y); c.lineTo(h.x, h.y); c.stroke(); }
+        c.beginPath(); c.fillStyle = h.k === 'rot' ? '#f2542d' : '#fff';
+        if (h.k === 'scale' || h.k === 'rot') c.arc(h.x, h.y, 7, 0, Math.PI * 2); else c.rect(h.x - 5, h.y - 5, 10, 10);
+        c.fill(); c.stroke();
+      }
+    }
+    c.restore();
+  }
+  if (D.guides && D.guides.length) {
+    c.save(); c.strokeStyle = '#ff3d9a'; c.lineWidth = 1;
+    const a = toScreen(0, 0), b = toScreen(S.doc.w, S.doc.h);
+    if (D.guides.includes('v')) { c.beginPath(); c.moveTo((a.x + b.x) / 2, a.y); c.lineTo((a.x + b.x) / 2, b.y); c.stroke(); }
+    if (D.guides.includes('h')) { c.beginPath(); c.moveTo(a.x, (a.y + b.y) / 2); c.lineTo(b.x, (a.y + b.y) / 2); c.stroke(); }
+    c.restore();
+  }
+  const d = D.drag;
+  c.save(); c.setLineDash([5, 4]); c.lineWidth = 1.2; c.strokeStyle = '#fff';
+  if (d && d.kind === 'marquee') {
+    const r = normRect(d.p0.x, d.p0.y, d.p1.x - d.p0.x, d.p1.y - d.p0.y), a = toScreen(r.x, r.y);
+    c.beginPath();
+    S.opt.select.shape === 'ellipse' ? c.ellipse(a.x + r.w * z / 2, a.y + r.h * z / 2, r.w * z / 2, r.h * z / 2, 0, 0, Math.PI * 2) : c.rect(a.x, a.y, r.w * z, r.h * z);
+    c.stroke(); c.strokeStyle = '#000'; c.lineDashOffset = 4; c.stroke();
+  }
+  if (D.lassoPts) {
+    c.beginPath(); D.lassoPts.forEach((q, i) => { const s = toScreen(q.x, q.y); i ? c.lineTo(s.x, s.y) : c.moveTo(s.x, s.y); }); c.stroke();
+  }
+  if (d && d.kind === 'shape') {
+    const r = normRect(d.p0.x, d.p0.y, d.p1.x - d.p0.x, d.p1.y - d.p0.y), a = toScreen(r.x, r.y);
+    c.setLineDash([]); c.strokeStyle = '#f2542d'; c.lineWidth = 2;
+    c.beginPath();
+    if (S.opt.shape.kind === 'line') { const s0 = toScreen(d.p0.x, d.p0.y), s1 = toScreen(d.p1.x, d.p1.y); c.moveTo(s0.x, s0.y); c.lineTo(s1.x, s1.y); }
+    else shapePath(c, S.opt.shape.kind, a.x, a.y, r.w * z, r.h * z, { radius: 24 * z, points: 5, inner: 0.45 });
+    c.stroke();
+  }
+  if (d && d.kind === 'grad') {
+    const s0 = toScreen(d.p0.x, d.p0.y), s1 = toScreen(d.p1.x, d.p1.y);
+    c.setLineDash([]); c.strokeStyle = '#fff'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(s0.x, s0.y); c.lineTo(s1.x, s1.y); c.stroke();
+    c.fillStyle = S.fg; c.beginPath(); c.arc(s0.x, s0.y, 7, 0, 7); c.fill(); c.stroke();
+    c.fillStyle = S.bg; c.beginPath(); c.arc(s1.x, s1.y, 7, 0, 7); c.fill(); c.stroke();
+  }
+  c.restore();
+  if (Tools.cutoutRefine && Tools.hintMode) {
+    const HL = S.doc.layers.find(x => x.id === Tools.cutoutRefine);
+    if (HL && HL._hints) {
+      const s = layerSize(HL);
+      c.save(); c.translate(S.view.px, S.view.py); c.scale(z, z);
+      c.translate(HL.x, HL.y); c.rotate(HL.rot * DEG); c.scale(HL.sx, HL.sy);
+      c.globalAlpha = 0.45; c.drawImage(HL._hints, -s.w / 2, -s.h / 2); c.restore();
+    }
+  }
+  if (S.tool === 'crop') {
+    const cl = cropLayer();
+    if (!D.crop || D.crop.lid !== (cl ? cl.id : null)) { if (S.opt.crop.target === 'canvas' || cl) initCrop(); else D.crop = null; }
+  }
+  if (S.tool === 'crop' && D.crop) {
+    const cr = D.crop, q = cropQuad(cr), bd = cropBounds(), full = cropQuad({ x: 0, y: 0, w: bd.w, h: bd.h });
+    const poly = pts => { pts.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); };
+    c.save(); c.fillStyle = '#000b';
+    c.beginPath(); poly(full); poly(q); c.fill('evenodd');
+    c.strokeStyle = '#fff'; c.lineWidth = 1.5; c.beginPath(); poly(q); c.stroke();
+    c.globalAlpha = 0.5; c.lineWidth = 1;
+    const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    for (let i = 1; i < 3; i++) {
+      const t3 = i / 3, a1 = lerp(q[0], q[1], t3), b1 = lerp(q[3], q[2], t3), a2 = lerp(q[0], q[3], t3), b2 = lerp(q[1], q[2], t3);
+      c.beginPath(); c.moveTo(a1.x, a1.y); c.lineTo(b1.x, b1.y); c.moveTo(a2.x, a2.y); c.lineTo(b2.x, b2.y); c.stroke();
+    }
+    c.globalAlpha = 1; c.fillStyle = '#fff';
+    for (const p of q) { c.beginPath(); c.arc(p.x, p.y, 9, 0, 7); c.fill(); }
+    c.font = '600 12px system-ui,sans-serif'; c.fillText(`${Math.round(cr.w)} × ${Math.round(cr.h)}`, q[0].x + 8, q[0].y - 10);
+    c.restore();
+  }
+  if (S.tool === 'clone' && Tools.cloneSrc) {
+    const s = toScreen(Tools.cloneSrc.x, Tools.cloneSrc.y);
+    c.save(); c.strokeStyle = '#fff'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(s.x - 10, s.y); c.lineTo(s.x + 10, s.y); c.moveTo(s.x, s.y - 10); c.lineTo(s.x, s.y + 10); c.stroke(); c.restore();
+  }
+  // brush cursor
+  if (D.hover && ['brush', 'eraser', 'clone', 'dodge'].includes(S.tool)) {
+    const s = toScreen(D.hover.x, D.hover.y), r = S.opt[S.tool].size * z / 2;
+    c.save(); c.lineWidth = 1; c.strokeStyle = '#000'; c.beginPath(); c.arc(s.x, s.y, r + 0.5, 0, 7); c.stroke();
+    c.strokeStyle = '#fff'; c.beginPath(); c.arc(s.x, s.y, Math.max(1, r - 0.5), 0, 7); c.stroke(); c.restore();
+  }
+};
+
+/* ---------- keyboard shortcuts (laptop) ---------- */
+document.addEventListener('keydown', e => {
+  if (!S.doc) return;
+  const tag = (e.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && k === 'y') { e.preventDefault(); redo(); return; }
+  if (mod && k === 'a') { e.preventDefault(); selectAll(); return; }
+  if (mod && k === 'd') { e.preventDefault(); deselect(); return; }
+  if (mod && e.shiftKey && k === 'i') { e.preventDefault(); invertSel(); return; }
+  if (mod && k === 'j') { e.preventDefault(); layerViaCopy(false); return; }
+  if (mod && k === 'e') { e.preventDefault(); e.shiftKey ? mergeVisible() : mergeDown(curLayer()); return; }
+  if (mod && k === 's') { e.preventDefault(); UI.saveProject(); return; }
+  if (mod && k === '0') { e.preventDefault(); fitView(); return; }
+  if (mod && (k === '=' || k === '+')) { e.preventDefault(); zoomAt({ x: view.clientWidth / 2, y: view.clientHeight / 2 }, S.view.zoom * 1.25); return; }
+  if (mod && k === '-') { e.preventDefault(); zoomAt({ x: view.clientWidth / 2, y: view.clientHeight / 2 }, S.view.zoom / 1.25); return; }
+  if (mod && k === 'i') { e.preventDefault(); Adjust.quick('invert'); return; }
+  if (mod && e.shiftKey && k === 'u') { e.preventDefault(); Adjust.quick('desaturate'); return; }
+  if (mod) return;
+  if (k === 'delete' || k === 'backspace') { e.preventDefault(); S.sel ? deleteSelection() : deleteLayer(curLayer()); return; }
+  if (k === 'x') { [S.fg, S.bg] = [S.bg, S.fg]; UI.renderSwatches(); return; }
+  if (k === 'd') { S.fg = '#000000'; S.bg = '#ffffff'; UI.renderSwatches(); return; }
+  if (k === '[' || k === ']') { const o = S.opt[S.tool]; if (o && o.size) { o.size = clamp(Math.round(o.size * (k === ']' ? 1.2 : 1 / 1.2)), 1, 800); UI.renderOpts(); markDirty(true); } return; }
+  if (k === 'enter' && S.tool === 'crop') { applyCrop(); return; }
+  if (k === 'escape') { if (S.tool === 'crop') { Tools.crop = null; markDirty(true); UI.renderOpts(); } UI.closeSheet(); return; }
+  const map = { v: 'move', m: 'select', l: 'select', c: 'crop', b: 'brush', e: 'eraser', s: 'clone', o: 'dodge', g: 'fill', t: 'text', u: 'shape', i: 'eyedrop', h: 'hand' };
+  if (map[k]) {
+    if (k === 'g' && S.tool === 'fill') UI.setTool('grad');
+    else { if (k === 'l') S.opt.select.shape = 'lasso'; if (k === 'm' && S.opt.select.shape === 'lasso') S.opt.select.shape = 'rect'; UI.setTool(map[k]); }
+  }
+  // arrow nudge
+  if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(k) && S.tool === 'move') {
+    const L = curLayer(); if (!L || L.locked) return; e.preventDefault();
+    pushHistory('nudge'); const st = e.shiftKey ? 10 : 1;
+    if (k === 'arrowleft') L.x -= st; if (k === 'arrowright') L.x += st; if (k === 'arrowup') L.y -= st; if (k === 'arrowdown') L.y += st;
+    markDirty();
+  }
+});
