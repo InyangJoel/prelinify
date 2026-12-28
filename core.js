@@ -583,6 +583,7 @@ function drawView() {
     c.imageSmoothingEnabled = true;
   }
   for (const f of overlayFns) f(c);
+  if (typeof UI !== 'undefined' && UI.placeCtxBar) UI.placeCtxBar();
   if (Tools.overlay) Tools.overlay(c);
   $('zoomTag').textContent = Math.round(z * 100) + '%';
 }

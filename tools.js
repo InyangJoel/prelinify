@@ -847,6 +847,9 @@ document.addEventListener('keydown', e => {
   if (mod && k === 'd') { e.preventDefault(); deselect(); return; }
   if (mod && e.shiftKey && k === 'i') { e.preventDefault(); invertSel(); return; }
   if (mod && k === 'j') { e.preventDefault(); layerViaCopy(false); return; }
+  if (mod && k === 'c' && !S.sel) { e.preventDefault(); layerAction('copy'); return; }
+  if (mod && k === 'v') { if (Tools.clip) { e.preventDefault(); layerAction('paste'); } return; }
+  if (mod && (e.code === 'BracketRight' || e.code === 'BracketLeft')) { e.preventDefault(); layerAction(e.code === 'BracketRight' ? (e.shiftKey ? 'front' : 'fwd') : (e.shiftKey ? 'bottom' : 'back')); return; }
   if (mod && k === 'e') { e.preventDefault(); e.shiftKey ? mergeVisible() : mergeDown(curLayer()); return; }
   if (mod && k === 's') { e.preventDefault(); UI.saveProject(); return; }
   if (mod && k === '0') { e.preventDefault(); fitView(); return; }

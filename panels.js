@@ -1173,3 +1173,136 @@ UI.projectMenu = p => {
     $('pjBack').onclick = () => UI.openProjects();
   }, 'projmenu');
 };
+
+
+/* ---------- floating action bar + "more" menu for the selected element (like Canva) ---------- */
+const CI = {
+  dup: '<rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  del: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  unlock: '<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
+  fwd: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/><path d="m12 13 2.5-2.5L17 13"/>',
+  back: '<rect x="4" y="4" width="11" height="11" rx="2.5"/><path d="M9 15v3a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-3"/><path d="m7 9.5 2.5 2.5L12 9.5"/>',
+  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="3"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/>',
+  paste: '<rect x="6" y="4" width="12" height="17" rx="2.5"/><path d="M9 4.5V3h6v1.5"/>',
+  front: '<path d="M12 19V5M6 11l6-6 6 6M5 3h14"/>', bottom: '<path d="M12 5v14M6 13l6 6 6-6M5 21h14"/>',
+  flipH: '<path d="M12 3v18M8 7 3 12l5 5V7ZM16 7l5 5-5 5V7Z"/>', flipV: '<path d="M3 12h18M7 8l5-5 5 5H7ZM7 16l5 5 5-5H7Z"/>',
+  center: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="2.5"/>',
+  text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>', cut: '<path d="M7 17 17 7"/><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.5 15.5M14.5 14.5 20 20"/>',
+  crop: '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>', fx: '<path d="M7 20c2 0 3-2 3-5V8c0-3 1-4 3-4"/><path d="M6 11h7M14 13l6 6M20 13l-6 6"/>',
+  adj: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  color: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16" fill="currentColor"/>', layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>'
+};
+const ctxBar = $('ctxBar'), ctxMenu = $('ctxMenu');
+let ctxFor = null;
+Tools.clip = null;
+
+function layerAction(a, L) {
+  L = L || curLayer();
+  if (!L && a !== 'paste') return;
+  const a2 = S.doc.layers;
+  switch (a) {
+    case 'dup': {
+      duplicateLayer(L);
+      const N = curLayer(); if (N && N !== L) { N.x += 24; N.y += 24; markDirty(); }
+      toast('Duplicated'); break;
+    }
+    case 'del': deleteLayer(L); break;
+    case 'lock': pushHistory(); L.locked = !L.locked; toast(L.locked ? 'Locked. It can\'t be moved or edited.' : 'Unlocked'); UI.refreshAll(); break;
+    case 'fwd': if (layerIndex(L) < a2.length - 1) { moveLayer(L, 1); toast('Moved forward'); } else toast('Already at the front'); break;
+    case 'back': if (layerIndex(L) > 0) { moveLayer(L, -1); toast('Moved backward'); } else toast('Already at the back'); break;
+    case 'front': if (layerIndex(L) < a2.length - 1) { pushHistory(); a2.splice(layerIndex(L), 1); a2.push(L); markDirty(); UI.refreshAll(); toast('Brought to front'); } break;
+    case 'bottom': if (layerIndex(L) > 0) { pushHistory(); a2.splice(layerIndex(L), 1); a2.unshift(L); markDirty(); UI.refreshAll(); toast('Sent to back'); } break;
+    case 'copy': {
+      const o = snapLayer(L); o.canvas = L.canvas && cloneCanvas(L.canvas); o.mask = L.mask && cloneCanvas(L.mask);
+      Tools.clip = o; toast('Copied'); break;
+    }
+    case 'paste': {
+      if (!Tools.clip) { toast('Copy an element first'); return; }
+      pushHistory();
+      const c = Tools.clip, n = Object.assign({}, c, { id: newId(), name: c.name + ' copy', fx: JSON.parse(JSON.stringify(c.fx)) });
+      n.canvas = c.canvas && cloneCanvas(c.canvas); n.mask = c.mask && cloneCanvas(c.mask);
+      n.x = clamp(c.x + 30, 0, S.doc.w); n.y = clamp(c.y + 30, 0, S.doc.h); n.locked = false; n.cutBgOf = undefined;
+      addLayer(n); toast('Pasted'); break;
+    }
+    case 'flipH': pushHistory(); L.sx *= -1; markDirty(); break;
+    case 'flipV': pushHistory(); L.sy *= -1; markDirty(); break;
+    case 'center': pushHistory(); L.x = S.doc.w / 2; L.y = S.doc.h / 2; markDirty(); toast('Centered on the page'); break;
+    case 'text': UI.openText(L); break;
+    case 'cut': Cutout.run(L); break;
+    case 'crop': S.opt.crop.target = 'layer'; S.opt.crop.userSet = true; UI.setTool('crop'); break;
+    case 'fx': UI.openFx(L); break;
+    case 'adj': Adjust.openList(); break;
+    case 'color': optAction('pickColor'); break;
+    case 'layers': UI.openLayers(); break;
+  }
+}
+
+UI.placeCtxBar = () => {
+  const L = curLayer(), d = Tools.drag;
+  const busy = d && /^(move|scale|sx|sy|rot|pan|marquee|lasso|shape|grad|hint|crop)/.test(d.kind);
+  const show = S.doc && L && L.visible && S.tool === 'move' && !busy && !(typeof stroke !== 'undefined' && stroke) && !gesture;
+  if (!show) { ctxBar.hidden = true; if (!ctxMenu.hidden && (!L || busy)) ctxMenu.hidden = true; return; }
+  if (ctxFor !== L.id + '|' + L.locked) {
+    ctxFor = L.id + '|' + L.locked;
+    const b = (k, label, cls = '') => `<button data-ca="${k}" class="${cls}" title="${label}" aria-label="${label}">${sv(CI[k === 'lock' && L.locked ? 'unlock' : k])}</button>`;
+    ctxBar.innerHTML = L.locked
+      ? b('lock', 'Unlock', 'on') + b('dup', 'Duplicate') + b('more', 'More')
+      : b('dup', 'Duplicate') + b('del', 'Delete', 'dan') + b('lock', 'Lock') + '<span class="sep"></span>' + b('fwd', 'Bring forward') + b('back', 'Send backward') + '<span class="sep"></span>' + b('more', 'More');
+    ctxBar.querySelectorAll('[data-ca]').forEach(btn => {
+      btn.onpointerdown = e => e.stopPropagation();
+      btn.onclick = e => {
+        e.stopPropagation();
+        const k = btn.dataset.ca;
+        if (k === 'more') { const r = btn.getBoundingClientRect(), s = $('stage').getBoundingClientRect(); UI.openCtxMenu(r.left - s.left + r.width / 2, r.bottom - s.top + 6, true); }
+        else { ctxMenu.hidden = true; layerAction(k); ctxFor = null; }
+      };
+    });
+  }
+  // position: centred above the element, or below it when there's no room
+  ctxBar.hidden = false;
+  const cs = layerCorners(L).map(p => toScreen(p.x, p.y)), xs = cs.map(p => p.x), ys = cs.map(p => p.y);
+  const vw = view.clientWidth, vh = view.clientHeight, bw = ctxBar.offsetWidth || 300, bh = ctxBar.offsetHeight || 50;
+  let x = (Math.min(...xs) + Math.max(...xs)) / 2, y = Math.min(...ys) - bh - 46;
+  if (y < 8) y = Math.max(...ys) + 26;
+  if (y + bh > vh - 8) y = clamp(Math.min(...ys) + 12, 8, vh - bh - 8);
+  x = clamp(x, bw / 2 + 8, vw - bw / 2 - 8);
+  ctxBar.style.left = x + 'px'; ctxBar.style.top = y + 'px';
+};
+
+UI.openCtxMenu = (x, y, fromBar) => {
+  const L = curLayer();
+  const it = (k, label, kbd = '', cls = '') => `<button data-cm="${k}" class="${cls}">${sv(CI[k] || CI.more)}<span>${label}</span>${kbd ? `<kbd>${kbd}</kbd>` : ''}</button>`;
+  let h = '';
+  if (L) {
+    h += it('copy', 'Copy', 'Ctrl+C') + it('paste', 'Paste', 'Ctrl+V') + it('dup', 'Duplicate', 'Ctrl+J') + it('del', 'Delete', 'Del', 'dan') + '<hr>';
+    h += it('front', 'Bring to front', 'Ctrl+Shift+]') + it('fwd', 'Bring forward', 'Ctrl+]') + it('back', 'Send backward', 'Ctrl+[') + it('bottom', 'Send to back', 'Ctrl+Shift+[') + '<hr>';
+    h += it('flipH', 'Flip horizontal') + it('flipV', 'Flip vertical') + it('center', 'Center on page') + it('lock', L.locked ? 'Unlock' : 'Lock') + '<hr>';
+    if (L.type === 'text') h += it('text', 'Edit text & font') + it('color', 'Text color');
+    if (L.type === 'shape') h += it('color', 'Fill color');
+    if (L.type === 'raster') h += it('cut', 'Remove background') + it('crop', 'Crop photo') + it('adj', 'Adjust colors & filters');
+    h += it('fx', 'Shadow, outline & glow') + it('layers', 'Show in Layers');
+  } else h += it('paste', 'Paste', 'Ctrl+V');
+  ctxMenu.innerHTML = h;
+  ctxMenu.hidden = false;
+  const s = $('stage').getBoundingClientRect(), mw = ctxMenu.offsetWidth, mh = ctxMenu.offsetHeight;
+  ctxMenu.style.left = clamp(fromBar ? x - mw / 2 : x, 8, s.width - mw - 8) + 'px';
+  ctxMenu.style.top = clamp(y, 8, Math.max(8, s.height - mh - 8)) + 'px';
+  ctxMenu.querySelectorAll('[data-cm]').forEach(btn => {
+    btn.onpointerdown = e => e.stopPropagation();
+    btn.onclick = e => { e.stopPropagation(); ctxMenu.hidden = true; layerAction(btn.dataset.cm); ctxFor = null; markDirty(true); };
+  });
+};
+// close the menu when tapping elsewhere
+document.addEventListener('pointerdown', e => { if (!ctxMenu.hidden && !ctxMenu.contains(e.target) && !ctxBar.contains(e.target)) ctxMenu.hidden = true; }, true);
+// right-click (laptop): select what's under the pointer and open the menu there
+view.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  if (!S.doc) return;
+  const p = localPt(e), d = toDoc(p.x, p.y), hit = hitLayer(d.x, d.y);
+  if (hit) { S.doc.selId = hit.id; S.editMask = false; }
+  if (S.tool !== 'move') UI.setTool('move');
+  UI.refreshAll();
+  UI.openCtxMenu(p.x, p.y, false);
+});
