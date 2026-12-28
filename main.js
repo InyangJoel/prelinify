@@ -33,4 +33,8 @@ async function boot() {
     navigator.serviceWorker.register('sw.js').catch(() => { });
   }
 }
+/* in-app "Install app": Chrome hands us its install prompt when the site is installable */
+window.__installPrompt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); window.__installPrompt = e; if ($('home') && !$('home').hidden) UI.openHome(); });
+window.addEventListener('appinstalled', () => { window.__installPrompt = null; toast('Prelinify is installed. Open it from your home screen.', 3500); });
 boot();

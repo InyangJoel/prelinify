@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '16 (28 Dec 2026)';
+const APP_VERSION = '17 (28 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -588,7 +588,7 @@ UI.openMenu = () => {
     ['Layer', [['newLayer', 'New layer'], ['fillLayer', 'New solid color layer'], ['gradLayer', 'New gradient layer'], ['dup', 'Duplicate layer'], ['viaCopy', 'Layer via copy'], ['viaCut', 'Layer via cut'], ['raster', 'Rasterize layer'], ['style', 'Layer style…'], ['clipM', 'Create / release clipping mask'], ['mergeD', 'Merge down'], ['mergeV', 'Merge visible'], ['flat', 'Flatten image'], ['del', 'Delete layer']]],
     ['Select', [['all', 'All'], ['desel', 'Deselect'], ['inv', 'Inverse'], ['feather', 'Feather…'], ['selPx', 'Select layer pixels'], ['wand', 'Magic wand tool']]],
     ['View', [['fit', 'Fit on screen'], ['z100', 'Actual pixels (100%)'], ['theme', 'Switch light / dark mode']]],
-    ['Help', [['prkey', 'Photoroom engine settings'], ['home', 'Home screen'], ['help', 'Shortcuts & Photoshop names'], ['about', 'About Prelinify']]]
+    ['Help', [['install', 'Install app on this device'], ['prkey', 'Photoroom engine settings'], ['home', 'Home screen'], ['help', 'Shortcuts & Photoshop names'], ['about', 'About Prelinify']]]
   ];
   UI.openSheet('Menu', b => {
     b.innerHTML = groups.map(([g, items]) => `<div class="sec">${g}</div><div class="btns">${items.map(([id, l]) => `<button class="btn sm" data-m="${id}">${l}</button>`).join('')}</div>`).join('');
@@ -647,6 +647,7 @@ function menuAction(m) {
     case 'z100': close(); zoomAt({ x: view.clientWidth / 2, y: view.clientHeight / 2 }, 1); break;
     case 'help': UI.openHelp(); break;
     case 'prkey': Cutout.keySheet(null); break;
+    case 'install': UI.installApp(); break;
     case 'home': close(); UI.openHome(); break;
     case 'about': UI.openSheet('About', b => { b.innerHTML = `<p><b>Prelinify</b> · version ${APP_VERSION}</p><p>A layer-based design editor for flyers and social graphics. It runs in your browser, on your phone and your laptop.</p><p class="hint">Your work autosaves in this browser. Use File → Save project to keep a copy you can reopen anywhere.</p>`; }, 'about'); break;
   }
@@ -1118,6 +1119,7 @@ UI.openHome = async () => {
       <button class="qa" id="hmCut">${ic('<path d="M7 17 17 7"/><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.5 15.5M14.5 14.5 20 20"/>')}<b>Remove background</b><small>Cut out a person or product</small></button>
       <button class="qa" id="hmPhoto">${ic('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>')}<b>Edit a photo</b><small>Open from your device</small></button>
       <button class="qa" id="hmProjects">${ic('<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>')}<b>My projects</b><small>${recent.length} saved</small></button>
+      ${UI.canOfferInstall() ? `<button class="qa" id="hmInstall">${ic('<rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M12 8v7M9 12l3 3 3-3"/>')}<b>Install app</b><small>Add Prelinify to your home screen</small></button>` : ''}
       <button class="qa" id="hmProj">${ic('<path d="M4 20V6a2 2 0 0 1 2-2h5l2 2h5a2 2 0 0 1 2 2v12Z"/>')}<b>Open file</b><small>.prelinify project</small></button>
     </div>
     ${recent.length ? `<h2>Recent designs <button id="hmAll">See all</button></h2><div class="hm-recent">${recent.map(p => `<button data-pid="${p.id}">${p.thumb ? `<img src="${p.thumb}" alt="">` : '<span class="ph"></span>'}<b>${esc(p.name)}</b><small>${timeAgo(p.savedAt)}</small></button>`).join('')}</div>` : ''}
@@ -1133,6 +1135,7 @@ UI.openHome = async () => {
   $('hmProj').onclick = () => { shut(); $('fileProj').click(); };
   $('hmCut').onclick = () => { shut(); UI.pickImage('cutout'); };
   $('hmProjects').onclick = () => UI.openProjects();
+  if ($('hmInstall')) $('hmInstall').onclick = () => UI.installApp();
   if ($('hmAll')) $('hmAll').onclick = () => UI.openProjects();
   hm.querySelectorAll('[data-pid]').forEach(x => x.onclick = async () => { try { await openProjectFromStore(x.dataset.pid); shut(); } catch (e) { toast(e.message); } });
   hm.querySelectorAll('[data-hp]').forEach(x => x.onclick = () => { const p = PRESETS[+x.dataset.hp]; newDocument(p[1], p[2], '#ffffff', p[0]); shut(); });
@@ -1387,3 +1390,30 @@ view.addEventListener('contextmenu', e => {
   UI.refreshAll();
   UI.openCtxMenu(p.x, p.y, false);
 });
+
+
+/* ---------- install the app ---------- */
+UI.isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+UI.canOfferInstall = () => !UI.isInstalled() && window.self === window.top;
+UI.installApp = async () => {
+  if (UI.isInstalled()) { toast('You\'re already using the installed app'); return; }
+  if (window.self !== window.top) {
+    UI.openSheet('Install Prelinify', b => { b.innerHTML = `<p>To install Prelinify on your phone, open it in Chrome at:</p><p><b>inyangjoel.github.io/prelinify</b></p><p class="hint">Apps can't be installed from inside the Claude window.</p>`; }, 'install');
+    return;
+  }
+  const ev = window.__installPrompt;
+  if (ev) {
+    ev.prompt();
+    try { const r = await ev.userChoice; if (r && r.outcome === 'accepted') toast('Installing…'); } catch (e) { }
+    window.__installPrompt = null;
+    return;
+  }
+  // Chrome didn't offer its prompt (common right after uninstalling): show the manual way
+  const ios = /iPhone|iPad/i.test(navigator.userAgent);
+  UI.openSheet('Install Prelinify', b => {
+    b.innerHTML = ios
+      ? `<ol style="padding-left:20px;line-height:1.7"><li>Tap the <b>Share</b> button in Safari.</li><li>Choose <b>Add to Home Screen</b>.</li><li>Tap <b>Add</b>.</li></ol>`
+      : `<ol style="padding-left:20px;line-height:1.7"><li>Tap Chrome's menu <b>⋮</b> (top right).</li><li>Tap <b>Install app</b> or <b>Add to Home screen</b>.</li><li>If Chrome asks, choose <b>Install</b> (not "Create shortcut").</li></ol>
+         <p class="hint">Just uninstalled it? Chrome sometimes hides the option for a few minutes. Close every Prelinify tab, reopen the site in Chrome and try again.</p>`;
+  }, 'install');
+};
