@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '18 (28 Dec 2026)';
+const APP_VERSION = '19 (28 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -125,7 +125,7 @@ UI.renderOpts = () => {
   let h = `<span class="tname">${name}</span>`;
   const L = curLayer();
   const lc = L && (t === 'move' || t === 'text') && !L.locked && (L.type === 'text' || L.type === 'shape') ? layerFillCss(L) : null;
-  if (t !== 'hand' && t !== 'crop') h += `<label>${lc ? 'Layer color' : 'Color'}<button class="cchip" id="optChip" data-act="pickColor" style="background:${lc || (S.fgGrad ? gradCss(S.fgGrad) : S.fg)}" aria-label="Pick color"></button></label>`;
+  if (t !== 'hand' && t !== 'crop' && t !== 'blurtool') h += `<label>${lc ? 'Layer color' : 'Color'}<button class="cchip" id="optChip" data-act="pickColor" style="background:${lc || (S.fgGrad ? gradCss(S.fgGrad) : S.fg)}" aria-label="Pick color"></button></label>`;
   if (t === 'move') {
     h += `<button class="pill ${O.move.auto ? 'on' : ''}" data-act="auto">Auto-select</button>
       <button class="pill" data-act="props">Transform…</button>
@@ -149,6 +149,9 @@ UI.renderOpts = () => {
     h += optSlider(t + '.size', 'Size', 1, 600, 1, b.size, 'px') + optSlider(t + '.hard', 'Hardness', 0, 1, 0.01, b.hard) + optSlider(t + '.opacity', 'Opacity', 0.02, 1, 0.01, b.opacity);
     if (t === 'clone') h += `<button class="pill ${Tools.cloneSetting ? 'on' : ''}" data-act="cloneSet">${Tools.cloneSetting ? 'Tap the source…' : 'Set source'}</button>`;
     if (L && L.mask) h += `<button class="pill ${S.editMask ? 'on' : ''}" data-act="maskToggle">${S.editMask ? 'Painting mask' : 'Paint mask'}</button>`;
+  } else if (t === 'blurtool') {
+    const o = O.blurtool;
+    h += seg('blurtool.mode', [['blur', 'Blur'], ['sharpen', 'Sharpen']], o.mode) + optSlider('blurtool.size', 'Size', 4, 600, 1, o.size, 'px') + optSlider('blurtool.strength', 'Strength', 1, 40, 1, o.strength) + optSlider('blurtool.hard', 'Hardness', 0, 1, 0.01, o.hard);
   } else if (t === 'dodge') {
     h += seg('dodge.mode', [['dodge', 'Dodge'], ['burn', 'Burn'], ['sponge', 'Sponge']], O.dodge.mode) + optSlider('dodge.size', 'Size', 2, 600, 1, O.dodge.size, 'px') + optSlider('dodge.strength', 'Strength', 0.02, 1, 0.01, O.dodge.strength);
   } else if (t === 'fill') {
@@ -481,18 +484,21 @@ function loadFont(L) {
 UI.openFx = L => {
   L = L || curLayer(); if (!L) return;
   const k = 'fx' + L.id;
+  ensureFx(L);
   UI.openSheet('Layer style — ' + L.name, b => {
     const f = L.fx;
     b.innerHTML = `<div class="sec">Drop shadow</div>${check('fxS', 'On', f.shadow.on)}${colorRow('fxSC', 'Color', f.shadow.color)}
       ${slider('fxSA', 'Opacity', 0, 100, 1, Math.round(f.shadow.alpha * 100), '%')}${slider('fxSD', 'Distance', 0, 200, 1, f.shadow.dist, 'px')}
       ${slider('fxSB', 'Size (blur)', 0, 200, 1, f.shadow.blur, 'px')}${slider('fxSAn', 'Angle', 0, 360, 1, f.shadow.angle, '°')}
       <div class="sec">Stroke (outline)</div>${check('fxT', 'On', f.stroke.on)}${colorRow('fxTC', 'Color', f.stroke.color)}${slider('fxTW', 'Size', 1, 60, 1, f.stroke.width, 'px')}
+      <div class="sec">Layer blur</div>${check('fxB', 'On', f.blur.on)}${slider('fxBA', 'Amount', 0, 100, 0.5, f.blur.amount, 'px')}
+      <div class="sec">Grain</div>${check('fxN', 'On', f.grain.on)}${slider('fxNA', 'Amount', 0, 100, 1, f.grain.amount, '%')}${slider('fxNS', 'Grain size', 1, 6, 0.5, f.grain.size)}
       <div class="sec">Outer glow</div>${check('fxG', 'On', f.glow.on)}${colorRow('fxGC', 'Color', f.glow.color)}
       ${slider('fxGA', 'Opacity', 0, 100, 1, Math.round(f.glow.alpha * 100), '%')}${slider('fxGB', 'Size', 1, 200, 1, f.glow.blur, 'px')}
       <div class="btns"><button class="btn pri" id="fxDone">Done</button><button class="btn" id="fxClear">Clear style</button></div>`;
     const u = () => markDirty();
     const ck = (id, o) => $(id).onchange = e => { pushHistory(); o.on = e.target.checked; u(); };
-    ck('fxS', f.shadow); ck('fxT', f.stroke); ck('fxG', f.glow);
+    ck('fxS', f.shadow); ck('fxT', f.stroke); ck('fxG', f.glow); ck('fxB', f.blur); ck('fxN', f.grain);
     const auto = (o, id) => { if (!o.on) { o.on = true; $(id).checked = true; } };
     bindColor('fxSC', () => f.shadow.color, c => { pushHistory(k + 'sc'); f.shadow.color = c; auto(f.shadow, 'fxS'); u(); }, 'Shadow color');
     bindRange('fxSA', v => { pushHistory(k + 'sa'); f.shadow.alpha = v / 100; auto(f.shadow, 'fxS'); u(); }, '%');
@@ -501,11 +507,14 @@ UI.openFx = L => {
     bindRange('fxSAn', v => { pushHistory(k + 'san'); f.shadow.angle = v; auto(f.shadow, 'fxS'); u(); }, '°');
     bindColor('fxTC', () => f.stroke.color, c => { pushHistory(k + 'tc'); f.stroke.color = c; auto(f.stroke, 'fxT'); u(); }, 'Stroke color');
     bindRange('fxTW', v => { pushHistory(k + 'tw'); f.stroke.width = v; auto(f.stroke, 'fxT'); u(); }, 'px');
+    bindRange('fxBA', v => { pushHistory(k + 'ba'); f.blur.amount = v; auto(f.blur, 'fxB'); u(); }, 'px');
+    bindRange('fxNA', v => { pushHistory(k + 'na'); f.grain.amount = v; auto(f.grain, 'fxN'); u(); }, '%');
+    bindRange('fxNS', v => { pushHistory(k + 'ns'); f.grain.size = v; auto(f.grain, 'fxN'); u(); });
     bindColor('fxGC', () => f.glow.color, c => { pushHistory(k + 'gc'); f.glow.color = c; auto(f.glow, 'fxG'); u(); }, 'Glow color');
     bindRange('fxGA', v => { pushHistory(k + 'ga'); f.glow.alpha = v / 100; auto(f.glow, 'fxG'); u(); }, '%');
     bindRange('fxGB', v => { pushHistory(k + 'gb'); f.glow.blur = v; auto(f.glow, 'fxG'); u(); }, 'px');
     $('fxDone').onclick = () => { UI.closeSheet(); UI.refreshAll(); };
-    $('fxClear').onclick = () => { pushHistory(); f.shadow.on = f.stroke.on = f.glow.on = false; u(); UI.rerender(); };
+    $('fxClear').onclick = () => { pushHistory(); f.shadow.on = f.stroke.on = f.glow.on = f.blur.on = f.grain.on = false; u(); UI.rerender(); };
   }, 'fx');
 };
 
@@ -980,7 +989,16 @@ function canFilter() {
 function blurCanvas(src, r) {
   const W = src.width, H = src.height, out = mkCanvas(W, H), x = out.getContext('2d');
   if (r <= 0) { x.drawImage(src, 0, 0); return out; }
-  if (canFilter()) { x.filter = `blur(${r}px)`; x.drawImage(src, 0, 0); x.filter = 'none'; return out; }
+  if (canFilter()) {
+    // extend the edge pixels outward first (like Photoshop) so a photo's edges don't fade to transparent
+    const pd = Math.min(Math.ceil(r * 2.5), Math.max(W, H)), pc = mkCanvas(W + pd * 2, H + pd * 2), px = pc.getContext('2d');
+    px.drawImage(src, pd, pd);
+    px.drawImage(src, 0, 0, W, 1, pd, 0, W, pd); px.drawImage(src, 0, H - 1, W, 1, pd, H + pd, W, pd);
+    px.drawImage(src, 0, 0, 1, H, 0, pd, pd, H); px.drawImage(src, W - 1, 0, 1, H, W + pd, pd, pd, H);
+    px.drawImage(src, 0, 0, 1, 1, 0, 0, pd, pd); px.drawImage(src, W - 1, 0, 1, 1, W + pd, 0, pd, pd);
+    px.drawImage(src, 0, H - 1, 1, 1, 0, H + pd, pd, pd); px.drawImage(src, W - 1, H - 1, 1, 1, W + pd, H + pd, pd, pd);
+    x.filter = `blur(${r}px)`; x.drawImage(pc, -pd, -pd); x.filter = 'none'; return out;
+  }
   // fallback: 3x box blur on a downscaled copy
   const k = Math.max(1, r / 4), sw = Math.max(1, Math.round(W / k)), sh = Math.max(1, Math.round(H / k));
   const s = mkCanvas(sw, sh), sx = s.getContext('2d'); sx.drawImage(src, 0, 0, sw, sh);
@@ -988,9 +1006,44 @@ function blurCanvas(src, r) {
   x.imageSmoothingQuality = 'high'; x.drawImage(s, 0, 0, W, H);
   return out;
 }
-function boxBlur(d, w, h, r) {
+/* average of n transformed copies (motion / spin / zoom blur) */
+function accumulate(src, n, xf) {
+  const o = mkCanvas(src.width, src.height), x = o.getContext('2d');
+  x.imageSmoothingQuality = 'high';
+  for (let i = 0; i < n; i++) { const t = n === 1 ? 0 : i / (n - 1) - 0.5; x.save(); x.globalAlpha = 1 / (i + 1); xf(x, t); x.drawImage(src, 0, 0); x.restore(); }
+  return o;
+}
+/* blurred image with the sharp original shown through a mask (tilt-shift, iris) */
+function sharpOver(blurred, src, mask) {
+  const s2 = cloneCanvas(src), x = s2.getContext('2d'); x.globalCompositeOperation = 'destination-in'; x.drawImage(mask, 0, 0);
+  const o = cloneCanvas(blurred); o.getContext('2d').drawImage(s2, 0, 0); return o;
+}
+function boxBlurCanvas(src, r) {
+  const W = src.width, H = src.height, k = Math.max(1, r / 6), sw = Math.max(1, Math.round(W / k)), sh = Math.max(1, Math.round(H / k));
+  const s = mkCanvas(sw, sh), sx = s.getContext('2d'); sx.drawImage(src, 0, 0, sw, sh);
+  const id = sx.getImageData(0, 0, sw, sh); boxBlur(id.data, sw, sh, Math.max(1, Math.round(r / k)), 1); sx.putImageData(id, 0, 0);
+  const o = mkCanvas(W, H), x = o.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(s, 0, 0, W, H); return o;
+}
+let _gSpare = null;
+function gaussRand() { if (_gSpare !== null) { const v = _gSpare; _gSpare = null; return v; } let u = 0, v = 0; while (!u) u = Math.random(); v = Math.random(); const m = Math.sqrt(-2 * Math.log(u)); _gSpare = m * Math.sin(2 * Math.PI * v); return m * Math.cos(2 * Math.PI * v); }
+/* film grain: gaussian grain at a chosen size, strongest in the midtones like real film */
+function filmGrain(src, p) {
+  const W = src.width, H = src.height, gs = Math.max(1, p.s), nw = Math.ceil(W / gs), nh = Math.ceil(H / gs);
+  const nc = mkCanvas(nw, nh), nx = nc.getContext('2d'), nd = nx.createImageData(nw, nh);
+  for (let i = 0; i < nd.data.length; i += 4) { const g = gaussRand() * 42; nd.data[i] = 128 + (p.col ? gaussRand() * 42 : g); nd.data[i + 1] = 128 + g; nd.data[i + 2] = 128 + (p.col ? gaussRand() * 42 : g); nd.data[i + 3] = 255; }
+  nx.putImageData(nd, 0, 0);
+  let up = mkCanvas(W, H); const ux = up.getContext('2d'); ux.imageSmoothingEnabled = p.soft > 0; ux.imageSmoothingQuality = 'high'; ux.drawImage(nc, 0, 0, W, H);
+  if (p.soft > 0 && gs > 1) up = blurCanvas(up, gs * p.soft / 160);
+  const n = up.getContext('2d').getImageData(0, 0, W, H).data, s = src.getContext('2d').getImageData(0, 0, W, H), d = s.data, k = p.a / 100 * 1.3;
+  for (let i = 0; i < d.length; i += 4) {
+    const L = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255, w = (0.35 + 0.65 * (1 - (2 * L - 1) ** 2)) * k;
+    d[i] += (n[i] - 128) * w; d[i + 1] += (n[i + 1] - 128) * w; d[i + 2] += (n[i + 2] - 128) * w;
+  }
+  const o = mkCanvas(W, H); o.getContext('2d').putImageData(s, 0, 0); return o;
+}
+function boxBlur(d, w, h, r, passes = 3) {
   const t = new Float32Array(d.length);
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     for (let y = 0; y < h; y++) for (let c = 0; c < 4; c++) { let acc = 0; for (let x = -r; x <= r; x++) acc += d[(y * w + clamp(x, 0, w - 1)) * 4 + c]; for (let x = 0; x < w; x++) { t[(y * w + x) * 4 + c] = acc / (2 * r + 1); acc += d[(y * w + clamp(x + r + 1, 0, w - 1)) * 4 + c] - d[(y * w + clamp(x - r, 0, w - 1)) * 4 + c]; } }
     for (let x = 0; x < w; x++) for (let c = 0; c < 4; c++) { let acc = 0; for (let y = -r; y <= r; y++) acc += t[(clamp(y, 0, h - 1) * w + x) * 4 + c]; for (let y = 0; y < h; y++) { d[(y * w + x) * 4 + c] = acc / (2 * r + 1); acc += t[(clamp(y + r + 1, 0, h - 1) * w + x) * 4 + c] - t[(clamp(y - r, 0, h - 1) * w + x) * 4 + c]; } }
   }
@@ -1032,13 +1085,46 @@ const ADJ = {
   sepia: { name: 'Sepia', group: 'Adjust', params: [['a', 'Amount', 0, 100, 1, 80]],
     px: (d, o, p) => { const k = p.a / 100; for (let i = 0; i < d.length; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2]; o[i] = r + ((r * .393 + g * .769 + b * .189) - r) * k; o[i + 1] = g + ((r * .349 + g * .686 + b * .168) - g) * k; o[i + 2] = b + ((r * .272 + g * .534 + b * .131) - b) * k; o[i + 3] = d[i + 3]; } } },
   // canvas-level filters
-  blur: { name: 'Gaussian Blur', group: 'Filter', params: [['r', 'Radius', 0, 100, 0.5, 6]], canvas: (src, p) => blurCanvas(src, p.r) },
-  motion: { name: 'Motion Blur', group: 'Filter', params: [['d', 'Distance', 1, 200, 1, 30], ['a', 'Angle', 0, 180, 1, 0]],
-    canvas: (src, p) => { const o = mkCanvas(src.width, src.height), x = o.getContext('2d'); const n = Math.min(40, Math.max(4, Math.round(p.d / 3))); const a = p.a * DEG; x.globalAlpha = 1 / n; for (let i = 0; i < n; i++) { const t = (i / (n - 1) - 0.5) * p.d; x.globalAlpha = 1 / (i + 1); x.drawImage(src, Math.cos(a) * t, Math.sin(a) * t); } return o; } },
+  // ---- blur ----
+  blur: { name: 'Gaussian Blur', group: 'Blur', params: [['r', 'Radius', 0, 150, 0.5, 8]], canvas: (src, p) => blurCanvas(src, p.r) },
+  boxblur: { name: 'Box Blur', group: 'Blur', params: [['r', 'Radius', 1, 100, 1, 8]], canvas: (src, p) => boxBlurCanvas(src, p.r) },
+  motion: { name: 'Motion Blur', group: 'Blur', params: [['d', 'Distance', 1, 300, 1, 40], ['a', 'Angle', 0, 360, 1, 0]],
+    canvas: (src, p) => { const a = p.a * DEG; return accumulate(src, clamp(Math.round(p.d / 2), 8, 64), (x, t) => x.translate(Math.cos(a) * t * p.d, Math.sin(a) * t * p.d)); } },
+  spin: { name: 'Spin Blur', group: 'Blur', params: [['a', 'Angle', 1, 90, 1, 12], ['cx', 'Center left-right %', 0, 100, 1, 50], ['cy', 'Center up-down %', 0, 100, 1, 50]],
+    canvas: (src, p) => { const cx = src.width * p.cx / 100, cy = src.height * p.cy / 100; return accumulate(src, clamp(Math.round(p.a * 1.6), 8, 80), (x, t) => { x.translate(cx, cy); x.rotate(t * p.a * DEG); x.translate(-cx, -cy); }); } },
+  zoom: { name: 'Zoom Blur', group: 'Blur', params: [['z', 'Amount', 1, 60, 1, 15], ['cx', 'Center left-right %', 0, 100, 1, 50], ['cy', 'Center up-down %', 0, 100, 1, 50]],
+    canvas: (src, p) => { const cx = src.width * p.cx / 100, cy = src.height * p.cy / 100; return accumulate(src, clamp(Math.round(p.z * 2), 8, 64), (x, t) => { const k = 1 + (t + 0.5) * p.z / 100; x.translate(cx, cy); x.scale(k, k); x.translate(-cx, -cy); }); } },
+  tilt: { name: 'Tilt-Shift', group: 'Blur', params: [['r', 'Blur', 1, 60, 1, 14], ['pos', 'Focus position %', 0, 100, 1, 55], ['band', 'Focus size %', 2, 80, 1, 18], ['fe', 'Transition %', 2, 60, 1, 18], ['ang', 'Angle', -90, 90, 1, 0]],
+    canvas: (src, p) => {
+      const W = src.width, H = src.height, half = H * p.band / 200, fe = H * p.fe / 100, tot = half + fe;
+      const m = mkCanvas(W, H), mx = m.getContext('2d'); mx.translate(W / 2, H * p.pos / 100); mx.rotate(p.ang * DEG);
+      const g = mx.createLinearGradient(0, -tot, 0, tot); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(fe / (2 * tot), '#000'); g.addColorStop(1 - fe / (2 * tot), '#000'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      mx.fillStyle = g; mx.fillRect(-W * 2, -tot, W * 4, tot * 2);
+      return sharpOver(blurCanvas(src, p.r), src, m);
+    } },
+  iris: { name: 'Iris / Background Blur', group: 'Blur', params: [['r', 'Blur', 1, 80, 1, 16], ['cx', 'Focus left-right %', 0, 100, 1, 50], ['cy', 'Focus up-down %', 0, 100, 1, 45], ['rad', 'Focus size %', 5, 90, 1, 32], ['fe', 'Transition %', 2, 60, 1, 22]],
+    canvas: (src, p) => {
+      const W = src.width, H = src.height, M = Math.max(W, H) / 2, ri = M * p.rad / 100, ro = ri + M * p.fe / 100;
+      const m = mkCanvas(W, H), mx = m.getContext('2d'), cx = W * p.cx / 100, cy = H * p.cy / 100;
+      const g = mx.createRadialGradient(cx, cy, 0, cx, cy, ro); g.addColorStop(0, '#000'); g.addColorStop(ri / ro, '#000'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      mx.fillStyle = g; mx.fillRect(0, 0, W, H);
+      return sharpOver(blurCanvas(src, p.r), src, m);
+    } },
+  surface: { name: 'Surface Blur (smooth skin)', group: 'Blur', params: [['r', 'Radius', 1, 30, 1, 6], ['t', 'Threshold', 1, 100, 1, 22]],
+    canvas: (src, p) => {
+      const W = src.width, H = src.height, pl = rgbPlanes(src), eps = (p.t / 255) ** 2, r = Math.max(1, Math.round(p.r));
+      const R = guidedFilter(pl.R, pl.R, W, H, r, eps), G = guidedFilter(pl.G, pl.G, W, H, r, eps), B = guidedFilter(pl.B, pl.B, W, H, r, eps);
+      const o = mkCanvas(W, H), x = o.getContext('2d'), id = x.createImageData(W, H), d = id.data;
+      for (let i = 0; i < W * H; i++) { d[i * 4] = R[i] * 255; d[i * 4 + 1] = G[i] * 255; d[i * 4 + 2] = B[i] * 255; d[i * 4 + 3] = pl.A[i] * 255; }
+      x.putImageData(id, 0, 0); return o;
+    } },
+  // ---- grain ----
+  grain: { name: 'Film Grain', group: 'Grain', params: [['a', 'Amount', 0, 100, 1, 30], ['s', 'Grain size', 1, 8, 0.5, 1.5], ['soft', 'Softness', 0, 100, 1, 35], ['col', 'Color grain', 'bool', 0]],
+    canvas: (src, p) => filmGrain(src, p) },
   sharpen: { name: 'Sharpen (Unsharp Mask)', group: 'Filter', params: [['a', 'Amount', 0, 300, 1, 80], ['r', 'Radius', 0.5, 10, 0.5, 1.5]],
     canvas: (src, p) => { const b = blurCanvas(src, p.r); const W = src.width, H = src.height; const s = src.getContext('2d').getImageData(0, 0, W, H), bl = b.getContext('2d').getImageData(0, 0, W, H); const d = s.data, e = bl.data, k = p.a / 100; for (let i = 0; i < d.length; i += 4) { d[i] = d[i] + (d[i] - e[i]) * k; d[i + 1] = d[i + 1] + (d[i + 1] - e[i + 1]) * k; d[i + 2] = d[i + 2] + (d[i + 2] - e[i + 2]) * k; } const o = mkCanvas(W, H); o.getContext('2d').putImageData(s, 0, 0); return o; } },
-  noise: { name: 'Add Noise / Grain', group: 'Filter', params: [['a', 'Amount', 0, 100, 1, 15], ['mono', 'Monochrome (0/1)', 0, 1, 1, 1]],
-    px: (d, o, p) => { const a = p.a * 2.2; for (let i = 0; i < d.length; i += 4) { const n = (Math.random() - 0.5) * a; o[i] = d[i] + n; o[i + 1] = d[i + 1] + (p.mono ? n : (Math.random() - 0.5) * a); o[i + 2] = d[i + 2] + (p.mono ? n : (Math.random() - 0.5) * a); o[i + 3] = d[i + 3]; } } },
+  noise: { name: 'Add Noise', group: 'Grain', params: [['a', 'Amount', 0, 100, 1, 15], ['mono', 'Monochrome', 'bool', 1], ['gauss', 'Gaussian (smoother, more natural)', 'bool', 1]],
+    px: (d, o, p) => { const a = p.a * 2.2, rnd = p.gauss ? () => gaussRand() * 0.29 : () => Math.random() - 0.5; for (let i = 0; i < d.length; i += 4) { const n = rnd() * a; o[i] = d[i] + n; o[i + 1] = d[i + 1] + (p.mono ? n : rnd() * a); o[i + 2] = d[i + 2] + (p.mono ? n : rnd() * a); o[i + 3] = d[i + 3]; } } },
   pixelate: { name: 'Pixelate (Mosaic)', group: 'Filter', params: [['s', 'Cell size', 2, 120, 1, 16]],
     canvas: (src, p) => { const W = src.width, H = src.height, sw = Math.max(1, Math.round(W / p.s)), sh = Math.max(1, Math.round(H / p.s)); const t = mkCanvas(sw, sh); t.getContext('2d').drawImage(src, 0, 0, sw, sh); const o = mkCanvas(W, H), x = o.getContext('2d'); x.imageSmoothingEnabled = false; x.drawImage(t, 0, 0, W, H); return o; } },
   glow: { name: 'Soft Glow (Orton)', group: 'Filter', params: [['r', 'Glow size', 2, 80, 1, 18], ['a', 'Strength', 0, 100, 1, 55]],
@@ -1058,7 +1144,8 @@ Adjust.openList = () => {
   UI.openSheet('Adjustments & Filters', b => {
     const grp = g => Object.entries(ADJ).filter(([, a]) => a.group === g).map(([k, a]) => `<button class="btn sm" data-a="${k}">${a.name}</button>`).join('');
     b.innerHTML = `<p class="hint">Applies to the selected layer${S.sel ? ', inside the selection' : ''}: <b>${L ? esc(L.name) : 'none'}</b>.</p>
-      <div class="sec">Adjustments</div><div class="btns">${grp('Adjust')}</div><div class="sec">Filters</div><div class="btns">${grp('Filter')}</div>
+      <div class="sec">Adjustments</div><div class="btns">${grp('Adjust')}</div><div class="sec">Blur</div><div class="btns">${grp('Blur')}</div><div class="sec">Grain & noise</div><div class="btns">${grp('Grain')}</div><div class="sec">Other filters</div><div class="btns">${grp('Filter')}</div>
+      <p class="hint">Want blur or grain you can change later, on text and shapes too? Use Layers → Layer style → Blur / Grain.</p>
       <div class="sec">One-tap looks</div><div class="btns">${Object.keys(LOOKS).map(k => `<button class="btn sm" data-look="${k}">${k}</button>`).join('')}</div>`;
     b.querySelectorAll('[data-a]').forEach(x => x.onclick = () => Adjust.open(x.dataset.a));
     b.querySelectorAll('[data-look]').forEach(x => x.onclick = () => Adjust.look(x.dataset.look));
@@ -1129,7 +1216,7 @@ Adjust.open = key => {
   const pf = big ? Math.sqrt(1.6e6 / (orig.width * orig.height)) : 1;
   const small = big ? (() => { const c = mkCanvas(orig.width * pf, orig.height * pf); c.getContext('2d').drawImage(orig, 0, 0, c.width, c.height); return c; })() : orig;
   const p = {};
-  for (const [k, , , , , def] of A.params) p[k] = def;
+  for (const [k, , mn, mx, , def] of A.params) p[k] = mn === 'bool' ? mx : def;
   for (const [k, , def] of (A.colors || [])) p[k] = def;
   let pending = false, done = false;
   const preview = () => {
@@ -1137,7 +1224,7 @@ Adjust.open = key => {
     requestAnimationFrame(() => {
       pending = false; if (done) return;
       const pp = Object.assign({}, p);
-      if (big && pp.r) pp.r *= pf; if (big && pp.s && key === 'pixelate') pp.s *= pf; if (big && key === 'motion') pp.d *= pf;
+      if (big && pp.r) pp.r *= pf; if (big && pp.s && (key === 'pixelate' || key === 'grain')) pp.s = Math.max(1, pp.s * pf); if (big && key === 'motion') pp.d *= pf;
       let r = runAdj(key, small, pp);
       if (big) { const up = mkCanvas(orig.width, orig.height); up.getContext('2d').drawImage(r, 0, 0, up.width, up.height); r = up; }
       L.canvas = withSelection(L, orig, r); markDirty();
@@ -1145,10 +1232,10 @@ Adjust.open = key => {
   };
   const cancel = () => { if (done) return; done = true; L.canvas = orig; markDirty(); };
   UI.openSheet(A.name, b => {
-    b.innerHTML = A.params.map(([k, l, mn, mx, st, def]) => slider('aj_' + k, l, mn, mx, st, def)).join('') +
+    b.innerHTML = A.params.map(([k, l, mn, mx, st, def]) => mn === 'bool' ? `<div class="row">${check('aj_' + k, l, !!mx)}</div>` : slider('aj_' + k, l, mn, mx, st, def)).join('') +
       (A.colors || []).map(([k, l, def]) => colorRow('ajc_' + k, l, def)).join('') +
       `<div class="btns"><button class="btn pri" id="ajOk">Apply</button><button class="btn" id="ajReset">Reset</button><button class="btn" id="ajCancel">Cancel</button><button class="btn" id="ajBefore">Hold for before</button></div>${big ? '<p class="hint">Preview is lower resolution for speed. Apply uses full quality.</p>' : ''}`;
-    A.params.forEach(([k]) => bindRange('aj_' + k, v => { p[k] = v; preview(); }));
+    A.params.forEach(([k, , mn]) => { if (mn === 'bool') $('aj_' + k).onchange = e => { p[k] = e.target.checked ? 1 : 0; preview(); }; else bindRange('aj_' + k, v => { p[k] = v; preview(); }); });
     (A.colors || []).forEach(([k, l]) => bindColor('ajc_' + k, () => p[k], c => { p[k] = c; preview(); }, l));
     $('ajOk').onclick = () => {
       done = true;
@@ -1156,7 +1243,7 @@ Adjust.open = key => {
       L.canvas = orig; pushHistory(); L.canvas = final;
       UI.onSheetClose = null; UI.closeSheet(); markDirty(); toast(A.name + ' applied');
     };
-    $('ajReset').onclick = () => { A.params.forEach(([k, , , , , def]) => { p[k] = def; $('aj_' + k).value = def; $('aj_' + k + '_o').textContent = fmtNum(def); }); preview(); };
+    $('ajReset').onclick = () => { A.params.forEach(([k, , mn, mx, , def]) => { if (mn === 'bool') { p[k] = mx; $('aj_' + k).checked = !!mx; } else { p[k] = def; $('aj_' + k).value = def; $('aj_' + k + '_o').textContent = fmtNum(def); } }); preview(); };
     $('ajCancel').onclick = () => { cancel(); UI.onSheetClose = null; UI.closeSheet(); };
     const bf = $('ajBefore'); let saved = null;
     bf.onpointerdown = () => { saved = L.canvas; L.canvas = orig; markDirty(); };
@@ -1455,8 +1542,8 @@ UI.openCtxMenu = (x, y, fromBar) => {
     h += it('flipH', 'Flip horizontal') + it('flipV', 'Flip vertical') + it('center', 'Center on page') + it('lock', L.locked ? 'Unlock' : 'Lock') + '<hr>';
     if (L.type === 'text') h += it('text', 'Edit text & font') + it('color', 'Text color');
     if (L.type === 'shape') h += it('color', 'Fill color');
-    if (L.type === 'raster') h += it('cut', 'Remove background') + it('crop', 'Crop photo') + it('adj', 'Adjust colors & filters');
-    h += it('fx', 'Shadow, outline & glow') + it('layers', 'Show in Layers');
+    if (L.type === 'raster') h += it('cut', 'Remove background') + it('crop', 'Crop photo') + it('adj', 'Adjust, blur & grain');
+    h += it('fx', 'Effects: shadow, outline, blur, grain') + it('layers', 'Show in Layers');
   } else h += it('paste', 'Paste', 'Ctrl+V');
   ctxMenu.innerHTML = h;
   ctxMenu.hidden = false;

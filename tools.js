@@ -10,6 +10,7 @@ const ICONS = {
   eraser: '<path d="m7 21-4-4L14 6l6 6-9 9H7Z"/><path d="M21 21H7"/><path d="m9 11 6 6"/>',
   clone: '<circle cx="12" cy="7" r="3.5"/><path d="M9 11h6l1 4H8l1-4Z"/><path d="M6 15h12v3H6z"/><path d="M8 21h8"/>',
   dodge: '<circle cx="9" cy="9" r="5"/><path d="m13 13 7 7"/>',
+  blurtool: '<path d="M12 3c3.5 4.2 6 7.4 6 10.5a6 6 0 0 1-12 0C6 10.4 8.5 7.2 12 3Z"/>',
   fill: '<path d="m4 12 7-7 8 8-7 7a2 2 0 0 1-3 0l-5-5a2 2 0 0 1 0-3Z"/><path d="M4 12h15"/><path d="M20 16s2 2.5 2 4a2 2 0 0 1-4 0c0-1.5 2-4 2-4Z"/>',
   grad: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18" opacity=".5"/><path d="M9 3v18M15 3v18" opacity=".3"/>',
   text: '<path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/>',
@@ -25,6 +26,7 @@ const TOOL_LIST = [
   ['eraser', 'Eraser', 'E', 'Eraser Tool (E): erase pixels on the selected layer.'],
   ['clone', 'Clone', 'S', 'Clone Stamp (S): tap "Set source", tap where to copy from, then paint elsewhere.'],
   ['dodge', 'Dodge', 'O', 'Dodge/Burn (O): brush to lighten or darken parts of a photo.'],
+  ['blurtool', 'Blur', 'R', 'Blur Tool (R): paint to blur part of a photo, like a background. Switch to Sharpen to crisp details up.'],
   ['fill', 'Fill', 'G', 'Paint Bucket (G): tap to fill an area of similar color.'],
   ['grad', 'Gradient', 'G', 'Gradient Tool (G): drag across the layer to draw a gradient.'],
   ['text', 'Text', 'T', 'Type Tool (T): tap the canvas to add text. Tap existing text to edit it.'],
@@ -92,7 +94,7 @@ view.addEventListener('pointermove', e => {
   if (toolActive) {
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ce of evs) { const q = localPt(ce); toolMove(q, toDoc(q.x, q.y), ce); }
-  } else if (['brush', 'eraser', 'clone', 'dodge'].includes(S.tool)) markDirty(true);
+  } else if (['brush', 'eraser', 'clone', 'dodge', 'blurtool'].includes(S.tool)) markDirty(true);
 });
 function endPtr(e) {
   if (!ptrs.has(e.pointerId)) return;
@@ -198,6 +200,7 @@ function startStroke(L, p, e, kind) {
     stroke.offset = null;
   }
   if (kind === 'dodge') { stroke.snap = cloneCanvas(L.canvas); L._stroke = null; }
+  if (kind === 'blurtool') stroke.snap = o.mode === 'sharpen' ? ADJ.sharpen.canvas(L.canvas, { a: o.strength * 18, r: 1.2 }) : blurCanvas(L.canvas, o.strength * stroke.scaleF);
   strokeTo(p, e);
 }
 function strokePoint(p) {
@@ -223,6 +226,11 @@ function strokeTo(dp, e) {
       bx.restore();
     } else if (stroke.kind === 'dodge') {
       dodgeDab(x, y, size);
+    } else if (stroke.kind === 'blurtool') {
+      const s2 = Math.ceil(size) + 2, dc = blurDabCanvas(s2), dx = dc.getContext('2d');
+      dx.globalCompositeOperation = 'copy'; dx.drawImage(stroke.snap, x - s2 / 2, y - s2 / 2, s2, s2, 0, 0, s2, s2);
+      dx.globalCompositeOperation = 'destination-in'; dx.drawImage(brushStamp(size, stroke.o.hard, '#000000'), (s2 - size) / 2, (s2 - size) / 2, size, size);
+      bx.drawImage(dc, x - s2 / 2, y - s2 / 2);
     } else {
       const st = brushStamp(size, stroke.o.hard, stroke.color);
       bx.drawImage(st, x - size / 2, y - size / 2, size, size);
@@ -246,7 +254,8 @@ function strokeTo(dp, e) {
   }
   markDirty();
 }
-let _mc = null;
+let _mc = null, _bd = null;
+function blurDabCanvas(s) { if (!_bd || _bd.width !== s) _bd = mkCanvas(s, s); return _bd; }
 function mkCanvasCached(w, h) { if (!_mc || _mc.width !== w || _mc.height !== h) _mc = mkCanvas(w, h); return _mc; }
 
 function dodgeDab(x, y, size) {
@@ -432,6 +441,13 @@ function toolDown(sp, p, e) {
     pushHistory();
     startStroke(L, p, e, 'clone');
     if (!stroke) toolActive = false;
+    return;
+  }
+  if (t === 'blurtool') {
+    const L = needRaster('The Blur tool'); if (!L) { toolActive = false; return; }
+    if (S.editMask) { toast('The Blur tool works on pixels, not masks'); toolActive = false; return; }
+    pushHistory();
+    startStroke(L, p, e, 'blurtool');
     return;
   }
   if (t === 'dodge') {
@@ -919,7 +935,7 @@ Tools.overlay = function (c) {
     c.beginPath(); c.moveTo(s.x - 10, s.y); c.lineTo(s.x + 10, s.y); c.moveTo(s.x, s.y - 10); c.lineTo(s.x, s.y + 10); c.stroke(); c.restore();
   }
   // brush cursor
-  if (D.hover && ['brush', 'eraser', 'clone', 'dodge'].includes(S.tool)) {
+  if (D.hover && ['brush', 'eraser', 'clone', 'dodge', 'blurtool'].includes(S.tool)) {
     const s = toScreen(D.hover.x, D.hover.y), r = S.opt[S.tool].size * z / 2;
     c.save(); c.lineWidth = 1; c.strokeStyle = '#000'; c.beginPath(); c.arc(s.x, s.y, r + 0.5, 0, 7); c.stroke();
     c.strokeStyle = '#fff'; c.beginPath(); c.arc(s.x, s.y, Math.max(1, r - 0.5), 0, 7); c.stroke(); c.restore();
@@ -961,7 +977,7 @@ document.addEventListener('keydown', e => {
     else Tools.deselectLayer();
     return;
   }
-  const map = { v: 'move', m: 'select', l: 'select', c: 'crop', b: 'brush', e: 'eraser', s: 'clone', o: 'dodge', g: 'fill', t: 'text', u: 'shape', i: 'eyedrop', h: 'hand' };
+  const map = { v: 'move', m: 'select', l: 'select', c: 'crop', b: 'brush', e: 'eraser', s: 'clone', o: 'dodge', r: 'blurtool', g: 'fill', t: 'text', u: 'shape', i: 'eyedrop', h: 'hand' };
   if (map[k]) {
     if (k === 'g' && S.tool === 'fill') UI.setTool('grad');
     else { if (k === 'l') S.opt.select.shape = 'lasso'; if (k === 'm' && S.opt.select.shape === 'lasso') S.opt.select.shape = 'rect'; UI.setTool(map[k]); }

@@ -36,6 +36,7 @@ const S = {
     eraser: { size: 40, hard: 0.8, opacity: 1 },
     clone: { size: 40, hard: 0.6, opacity: 1 },
     dodge: { size: 50, mode: 'dodge', strength: 0.3 },
+    blurtool: { size: 60, hard: 0.4, strength: 8, mode: 'blur', opacity: 1 },
     fill: { tol: 32, contiguous: true, allLayers: false },
     grad: { type: 'linear', mode: 'custom' },
     select: { shape: 'rect', op: 'new' },
@@ -65,7 +66,9 @@ function baseLayer(type, name) {
     fx: {
       shadow: { on: false, color: '#000000', alpha: 0.6, blur: 20, dist: 12, angle: 120 },
       stroke: { on: false, color: '#ffffff', width: 6 },
-      glow: { on: false, color: '#ffd84a', alpha: 0.9, blur: 30 }
+      glow: { on: false, color: '#ffd84a', alpha: 0.9, blur: 30 },
+      blur: { on: false, amount: 8 },
+      grain: { on: false, amount: 30, size: 1.5 }
     }
   };
 }
@@ -285,7 +288,18 @@ function applyLayerTransform(ctx, L) {
   ctx.setTransform(RS, 0, 0, RS, 0, 0);
   ctx.translate(L.x, L.y); ctx.rotate(L.rot * DEG); ctx.scale(L.sx, L.sy);
 }
-const hasFx = L => L.fx.shadow.on || L.fx.stroke.on || L.fx.glow.on;
+const hasFx = L => L.fx.shadow.on || L.fx.stroke.on || L.fx.glow.on || !!(L.fx.blur && L.fx.blur.on) || !!(L.fx.grain && L.fx.grain.on);
+/* older layers saved before blur/grain effects existed */
+function ensureFx(L) { if (!L.fx.blur) L.fx.blur = { on: false, amount: 8 }; if (!L.fx.grain) L.fx.grain = { on: false, amount: 30, size: 1.5 }; }
+let grainTile = null;
+function grainPattern(ctx, size) {
+  if (!grainTile) {
+    grainTile = mkCanvas(256, 256); const x = grainTile.getContext('2d'), id = x.createImageData(256, 256);
+    for (let i = 0; i < id.data.length; i += 4) { let u = 0; while (!u) u = Math.random(); const g = Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * Math.random()); const v = clamp(128 + g * 46, 0, 255); id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+    x.putImageData(id, 0, 0);
+  }
+  const p = ctx.createPattern(grainTile, 'repeat'); if (p.setTransform) p.setTransform(new DOMMatrix().scaleSelf(size, size)); return p;
+}
 
 /* full layer image (content + mask + fx) into a pooled canvas */
 function layerImage(L, slot, W, H, withFx = true) {
@@ -302,6 +316,14 @@ function layerImage(L, slot, W, H, withFx = true) {
   if (!withFx || !hasFx(L)) return c;
   let base = c;
   const fx = L.fx;
+  if (fx.blur && fx.blur.on && fx.blur.amount > 0) base = blurCanvas(base, fx.blur.amount * RS);
+  if (fx.grain && fx.grain.on && fx.grain.amount > 0) {
+    const n = mkCanvas(W, H), nx = n.getContext('2d');
+    nx.fillStyle = grainPattern(nx, Math.max(0.5, fx.grain.size * RS)); nx.fillRect(0, 0, W, H);
+    nx.globalCompositeOperation = 'destination-in'; nx.drawImage(base, 0, 0);
+    if (base === c) base = cloneCanvas(c);
+    const bx = base.getContext('2d'); bx.save(); bx.globalCompositeOperation = 'overlay'; bx.globalAlpha = clamp(fx.grain.amount / 100, 0, 1); bx.drawImage(n, 0, 0); bx.restore();
+  }
   if (fx.stroke.on && fx.stroke.width > 0) {
     const s = tmp(slot + 1, W, H), sx = s.getContext('2d');
     const r = fx.stroke.width * RS, steps = Math.max(12, Math.min(36, Math.round(r * 2)));
