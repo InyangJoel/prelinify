@@ -364,7 +364,7 @@ function toolDown(sp, p, e) {
     // dragging on the empty area around the design moves the view
     if (p.x < 0 || p.y < 0 || p.x > S.doc.w || p.y > S.doc.h) { panDrag(); D.drag.tapClear = true; return; }
     const hit = hitLayer(p.x, p.y);
-    if ((e.shiftKey || Tools.multiMode) && hit) {
+    if ((e.shiftKey || e.ctrlKey || e.metaKey || Tools.multiMode) && hit) {
       if (Tools.multi.size < 2) { Tools.multi.clear(); for (const l of selLayers()) Tools.multi.add(l.id); }
       const ids = hit.group ? S.doc.layers.filter(l => l.group === hit.group).map(l => l.id) : [hit.id];
       const had = ids.every(id => Tools.multi.has(id));

@@ -18,7 +18,7 @@ The owner is a graphic designer in Nigeria who mostly uses a phone (Android, Chr
 
 ## Releasing
 
-1. Bump `CACHE` in `sw.js` (for example `prelinify-v10`) so installed apps fetch the new files.
+1. Bump `CACHE` in `sw.js` and `APP_VERSION` in `panels.js` together (for example v16). App files are served network-first by the service worker, so installed apps pick up a release on their next online launch.
 2. Test in headless Chrome at 390x844 (phone) and 1366x800 (laptop); check for page errors.
 3. Commit and push to `main`. GitHub Pages redeploys automatically.
 

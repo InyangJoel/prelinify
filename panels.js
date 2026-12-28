@@ -1,6 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
+const APP_VERSION = '15 (28 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -266,7 +267,7 @@ function renderLayers(b) {
   h += `<div id="lyList" style="display:flex;flex-direction:column;gap:4px;margin:8px 0">`;
   const a = S.doc.layers;
   for (let i = a.length - 1; i >= 0; i--) {
-    const X = a[i], on = X.id === S.doc.selId;
+    const X = a[i], on = X.id === S.doc.selId || (Tools.multi.size > 1 && Tools.multi.has(X.id));
     const badges = [X.group ? 'Group' : '', X.clip ? '↳ clipped' : '', hasFx(X) ? 'fx' : '', X.blend !== 'source-over' ? (BLENDS.find(b => b[0] === X.blend) || [])[1] : '', X.opacity < 1 ? Math.round(X.opacity * 100) + '%' : '', X.locked ? 'locked' : ''].filter(Boolean).join(' · ');
     h += `<div class="lyr" data-id="${X.id}" style="display:flex;align-items:center;gap:8px;padding:7px;border-radius:16px;background:${on ? 'var(--accSoft)' : 'var(--panel2)'};border:1px solid ${on ? 'var(--accLine)' : 'transparent'};${X.clip ? 'margin-left:18px' : ''}">
       <button class="ly-eye" data-id="${X.id}" style="width:34px;height:40px;display:grid;place-items:center;color:${X.visible ? 'var(--ink)' : 'var(--mute)'}" aria-label="Toggle visibility">${sv(X.visible ? I2.eye : I2.eyeOff)}</button>
@@ -300,6 +301,13 @@ function renderLayers(b) {
     const id = r.dataset.id;
     if (e.target.closest('.ly-eye')) { const X = S.doc.layers.find(l => l.id === id); pushHistory(); X.visible = !X.visible; markDirty(); UI.rerender(); return; }
     const wasSel = S.doc.selId === id;
+    if ((e.shiftKey || e.ctrlKey || e.metaKey) && S.doc.selId) {
+      if (Tools.multi.size < 2) { Tools.multi.clear(); selLayers().forEach(l => Tools.multi.add(l.id)); }
+      if (Tools.multi.has(id)) Tools.multi.delete(id); else Tools.multi.add(id);
+      S.doc.selId = Tools.multi.has(id) ? id : ([...Tools.multi].pop() || null);
+      UI.refreshAll(); if (Tools.multi.size > 1) toast(`${Tools.multi.size} selected. Tap Group in the bar to keep them together.`);
+      return;
+    }
     S.doc.selId = id; Tools.multi.clear(); Tools.multiMode = false;
     S.editMask = !!e.target.closest('.ly-mask');
     if (wasSel && !e.target.closest('canvas') && r._t && Date.now() - r._t < 350) { renameLayer(); return; }
@@ -640,7 +648,7 @@ function menuAction(m) {
     case 'help': UI.openHelp(); break;
     case 'prkey': Cutout.keySheet(null); break;
     case 'home': close(); UI.openHome(); break;
-    case 'about': UI.openSheet('About', b => { b.innerHTML = `<p><b>Prelinify</b>: a layer-based design editor for flyers and social graphics. It runs in your browser, on your phone and your laptop.</p><p class="hint">Your work autosaves in this browser. Use File → Save project to keep a copy you can reopen anywhere.</p>`; }, 'about'); break;
+    case 'about': UI.openSheet('About', b => { b.innerHTML = `<p><b>Prelinify</b> · version ${APP_VERSION}</p><p>A layer-based design editor for flyers and social graphics. It runs in your browser, on your phone and your laptop.</p><p class="hint">Your work autosaves in this browser. Use File → Save project to keep a copy you can reopen anywhere.</p>`; }, 'about'); break;
   }
 }
 UI.openFeather = () => UI.openSheet('Feather selection', b => {
