@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '15 (28 Dec 2026)';
+const APP_VERSION = '16 (28 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
