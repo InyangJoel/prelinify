@@ -58,6 +58,7 @@ view.addEventListener('pointerdown', e => {
     // cancel tool action and start pinch
     if (toolActive) { cancelTool(); toolActive = false; }
     const [a, b] = [...ptrs.values()];
+    if (Tools.cs) { gesture = cropPinchStart(a, b); return; }
     gesture = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, z: S.view.zoom, px: S.view.px, py: S.view.py };
     return;
   }
@@ -69,6 +70,7 @@ view.addEventListener('pointerdown', e => {
     const dp = toDoc(tp.x, tp.y), hit = S.tool === 'move' ? hitLayer(dp.x, dp.y) : null;
     // double-tap text to edit it (like Canva); double-tap empty space to fit; otherwise it's a normal tap
     if (hit && hit.type === 'text' && !hit.locked) { S.doc.selId = hit.id; Tools.multi.clear(); UI.refreshAll(); UI.openText(hit); return; }
+    if (hit && hit.type === 'raster' && !hit.locked && hit === curLayer() && S.doc.layers.indexOf(hit) > 0) { Tools.multi.clear(); Tools.cropStart(hit); return; }
     if (!hit) { fitView(); return; }
   }
   lastTap = now; lastTapAt = tp;
@@ -82,6 +84,7 @@ view.addEventListener('pointermove', e => {
   if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, p);
   if (gesture && ptrs.size >= 2) {
     const [a, b] = [...ptrs.values()];
+    if (gesture.crop) { cropPinchMove(gesture, a, b); return; }
     const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
     const z = clamp(gesture.z * d / gesture.d, 0.03, 32);
     // keep doc point under initial center fixed, then follow pan
@@ -99,7 +102,7 @@ view.addEventListener('pointermove', e => {
 function endPtr(e) {
   if (!ptrs.has(e.pointerId)) return;
   ptrs.delete(e.pointerId);
-  if (gesture) { if (ptrs.size < 2) gesture = null; if (ptrs.size === 0) toolActive = false; return; }
+  if (gesture) { if (ptrs.size < 2) { if (gesture.crop && Tools.cs) csFrameView(Tools.cs); gesture = null; } if (ptrs.size === 0) toolActive = false; return; }
   if (toolActive) { const p = localPt(e); toolUp(p, toDoc(p.x, p.y), e); toolActive = false; }
 }
 view.addEventListener('pointerup', endPtr);
@@ -407,6 +410,7 @@ function toolDown(sp, p, e) {
     else D.drag = { kind: 'marquee', p0: p, p1: p };
     return;
   }
+  if (Tools.cs) { cropDown(sp); return; }
   if (t === 'crop') {
     if (S.opt.crop.target === 'layer' && !cropLayer()) {
       const L = curLayer();
@@ -482,6 +486,7 @@ function toolDown(sp, p, e) {
 function toolMove(sp, p, e) {
   const D = Tools, d = D.drag;
   if (stroke) { strokeTo(p, e); return; }
+  if (Tools.cs) { cropMove(sp); return; }
   if (!d) { if (S.tool === 'eyedrop') pickColor(p); return; }
   if (d.kind === 'hint') { const q = docToLocal(d.L, p.x, p.y); Cutout.paintHint(d.L, d.last, q); d.last = q; return; }
   if (d.kind === 'pan') { S.view.px = d.px + sp.x - d.sx; S.view.py = d.py + sp.y - d.sy; markDirty(true); return; }
@@ -549,6 +554,7 @@ function normRect(x, y, w, h) { return { x: w < 0 ? x + w : x, y: h < 0 ? y + h 
 function toolUp(sp, p, e) {
   const D = Tools, d = D.drag;
   if (stroke) { endStroke(); return; }
+  if (Tools.cs) { cropUp(); return; }
   D.drag = null; D.guides = [];
   if (d && d.kind === 'pan') {
     view.style.cursor = Tools.spacePan ? 'grab' : '';
@@ -917,7 +923,8 @@ Tools.overlay = function (c) {
     const cl = cropLayer();
     if (!D.crop || D.crop.lid !== (cl ? cl.id : null)) { if (S.opt.crop.target === 'canvas' || cl) initCrop(); else D.crop = null; }
   }
-  if (S.tool === 'crop' && D.crop) {
+  if (Tools.cs) { cropOverlay(c); return; }
+  if (S.tool === 'crop' && D.crop && S.opt.crop.target === 'canvas') {
     const cr = D.crop, q = cropQuad(cr), bd = cropBounds(), full = cropQuad({ x: 0, y: 0, w: bd.w, h: bd.h });
     const poly = pts => { pts.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); };
     c.save(); c.fillStyle = '#000b';
@@ -975,6 +982,8 @@ document.addEventListener('keydown', e => {
   if (k === 'x') { [S.fg, S.bg] = [S.bg, S.fg]; UI.renderSwatches(); return; }
   if (k === 'd') { S.fg = '#000000'; S.bg = '#ffffff'; UI.renderSwatches(); return; }
   if (k === '[' || k === ']') { const o = S.opt[S.tool]; if (o && o.size) { o.size = clamp(Math.round(o.size * (k === ']' ? 1.2 : 1 / 1.2)), 1, 800); UI.renderOpts(); markDirty(true); } return; }
+  if (k === 'enter' && Tools.cs) { Tools.cropDone(); return; }
+  if (k === 'escape' && Tools.cs) { Tools.cropCancel(); return; }
   if (k === 'enter' && S.tool === 'crop') { applyCrop(); return; }
   if (k === 'escape') {
     if (S.tool === 'crop') { Tools.crop = null; markDirty(true); UI.renderOpts(); }
@@ -995,3 +1004,260 @@ document.addEventListener('keydown', e => {
     markDirty();
   }
 });
+
+/* =========================================================
+   Crop like Canva: frame over the full photo, drag the photo inside it,
+   pinch to zoom, straighten, aspect ratios. Non-destructive: the uncropped
+   photo is kept (L.cropSrc + L.cropT), so cropping again shows it all.
+   Session space = the layer's own space at the start, centered on the layer.
+   ========================================================= */
+Tools.cs = null;
+const CROP_RATIOS = [['free', 'Free'], ['orig', 'Original'], [1, '1:1'], [0.8, '4:5'], [1.25, '5:4'], [0.5625, '9:16'], [1.7778, '16:9'], [1.5, '3:2'], [0.6667, '2:3'], [0.7071, 'A4']];
+function canvasSig(cv) {
+  if (!cv) return null;
+  const t = mkCanvas(8, 8), x = t.getContext('2d', { willReadFrequently: true });
+  x.drawImage(cv, 0, 0, 8, 8);
+  return [cv.width, cv.height, ...x.getImageData(0, 0, 8, 8).data];
+}
+function sigSame(a, b) {
+  if (!a || !b || a.length !== b.length || a[0] !== b[0] || a[1] !== b[1]) return false;
+  for (let i = 2; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 6) return false;
+  return true;
+}
+/* is the kept uncropped photo still valid (no pixel edits since the crop)? */
+function cropKeepOk(L) {
+  return !!(L.cropSrc && L.cropT && sigSame(L.cropT.sig, canvasSig(L.canvas)) && (!L.mask || sigSame(L.cropT.msig, canvasSig(L.mask))) && (!!L.mask === !!L.cropSrcMask));
+}
+function csToDoc(cs, x, y) { const q = layerMatrix(cs.L).transformPoint(new DOMPoint(x, y)); return { x: q.x, y: q.y }; }
+function csFromDoc(cs, p) { const q = layerMatrix(cs.L).inverse().transformPoint(new DOMPoint(p.x, p.y)); return { x: q.x, y: q.y }; }
+function csFromScreen(cs, sp) { return csFromDoc(cs, toDoc(sp.x, sp.y)); }
+function csScreen(cs, x, y) { const d = csToDoc(cs, x, y); return toScreen(d.x, d.y); }
+const rot2 = (x, y, a) => ({ x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) });
+function frCorners(f) { return [[f.x0, f.y0], [f.x1, f.y0], [f.x1, f.y1], [f.x0, f.y1]]; }
+/* does the photo cover the whole frame? */
+function csCovers(cs, f, im = cs.im) {
+  const hw = cs.sw / 2 + 0.5, hh = cs.sh / 2 + 0.5;
+  return frCorners(f).every(([x, y]) => { const q = rot2(x - im.cx, y - im.cy, -im.a); return Math.abs(q.x / im.k) <= hw && Math.abs(q.y / im.k) <= hh; });
+}
+/* smallest zoom that can cover the frame at this angle */
+function csKmin(cs, f, a) {
+  const hx = (f.x1 - f.x0) / 2, hy = (f.y1 - f.y0) / 2;
+  let k = 0;
+  for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) { const q = rot2(sx * hx, sy * hy, -a); k = Math.max(k, Math.abs(q.x) / (cs.sw / 2), Math.abs(q.y) / (cs.sh / 2)); }
+  return k;
+}
+/* zoom up if needed, then slide the photo so it covers the frame (exact, also when straightened) */
+function csFit(cs) {
+  const f = cs.fr, im = cs.im, cx = (f.x0 + f.x1) / 2, cy = (f.y0 + f.y1) / 2;
+  im.k = Math.max(im.k, csKmin(cs, f, im.a) * 1.0005);
+  const q = frCorners(f).map(([x, y]) => rot2(x - cx, y - cy, -im.a)).map(p => ({ x: p.x / im.k, y: p.y / im.k }));
+  let o = rot2(im.cx - cx, im.cy - cy, -im.a); o = { x: o.x / im.k, y: o.y / im.k };
+  const lo = v => Math.max(...q.map(p => p[v])) - (v === 'x' ? cs.sw : cs.sh) / 2, hi = v => Math.min(...q.map(p => p[v])) + (v === 'x' ? cs.sw : cs.sh) / 2;
+  o.x = clamp(o.x, lo('x'), hi('x')); o.y = clamp(o.y, lo('y'), hi('y'));
+  const b = rot2(o.x * im.k, o.y * im.k, im.a);
+  im.cx = cx + b.x; im.cy = cy + b.y;
+}
+/* aspect of the frame as it looks on the design (layer may be stretched) */
+function csRho(cs, r) { return r * Math.abs(cs.L.sy) / Math.abs(cs.L.sx); }
+function csMinSize(cs) { return Math.max(8, 36 / (S.view.zoom * Math.max(0.01, Math.min(Math.abs(cs.L.sx), Math.abs(cs.L.sy))))); }
+
+Tools.cropStart = L => {
+  if (Tools.cs) Tools.cropDone();
+  if (!L || L.type !== 'raster') { toast('Select a photo to crop'); return false; }
+  if (L.locked) { toast('This layer is locked'); return false; }
+  const W = L.canvas.width, H = L.canvas.height;
+  const keep = cropKeepOk(L);
+  const src = keep ? L.cropSrc : L.canvas, srcMask = keep ? L.cropSrcMask || null : L.mask || null;
+  const t = keep ? L.cropT : null;
+  const cs = Tools.cs = {
+    L, src, srcMask, sw: src.width, sh: src.height, kept: keep,
+    fr: { x0: -W / 2, y0: -H / 2, x1: W / 2, y1: H / 2 },
+    im: t ? { cx: t.ox, cy: t.oy, k: t.k, a: t.a } : { cx: 0, cy: 0, k: 1, a: 0 },
+    ratio: 'free', view: { ...S.view }, prevTool: S.tool
+  };
+  cs.start = JSON.stringify([cs.fr, cs.im]);
+  cs.kBase = cs.im.k;
+  // what the photo looks like (with its mask) for the crop view
+  cs.show = src;
+  if (srcMask) { cs.show = cloneCanvas(src); const x = cs.show.getContext('2d'); x.globalCompositeOperation = 'destination-in'; x.drawImage(srcMask, 0, 0); }
+  L._cropHide = true;
+  S.tool = 'crop'; S.opt.crop.target = 'layer';
+  UI.renderTools(); UI.renderOpts(); UI.cropBar(true);
+  csFrameView(cs);
+  markDirty();
+  return true;
+};
+/* zoom the view so the whole photo fits above the crop panel */
+function csFrameView(cs) {
+  const vr = view.getBoundingClientRect(), bar = $('cropBar'), bt = bar && !bar.hidden ? bar.getBoundingClientRect().top : vr.bottom;
+  const im = cs.im, pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => { const q = rot2(sx * cs.sw / 2 * im.k, sy * cs.sh / 2 * im.k, im.a); return csToDoc(cs, im.cx + q.x, im.cy + q.y); });
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const aw = vr.width - 48, ah = bt - vr.top - 48;
+  if (aw < 60 || ah < 60) return;
+  const z = Math.min(aw / (x1 - x0), ah / (y1 - y0), 8);
+  S.view.zoom = z; S.view.px = vr.width / 2 - (x0 + x1) / 2 * z; S.view.py = 24 + ah / 2 - (y0 + y1) / 2 * z;
+  markDirty(true);
+}
+function csEnd(cs) {
+  cs.L._cropHide = false; delete cs.L._cropHide;
+  Object.assign(S.view, cs.view);
+  Tools.cs = null; Tools.drag = null;
+  UI.cropBar(false);
+  S.tool = 'move'; UI.renderTools(); UI.renderOpts();
+  markDirty(); UI.refreshAll();
+}
+Tools.cropCancel = () => { const cs = Tools.cs; if (cs) csEnd(cs); };
+Tools.cropDone = () => {
+  const cs = Tools.cs; if (!cs) return;
+  const L = cs.L;
+  if (!S.doc.layers.includes(L)) { csEnd(cs); return; }
+  if (JSON.stringify([cs.fr, cs.im]) === cs.start) { csEnd(cs); return; }
+  const f = cs.fr, im = cs.im, fw = f.x1 - f.x0, fh = f.y1 - f.y0, fcx = (f.x0 + f.x1) / 2, fcy = (f.y0 + f.y1) / 2;
+  // keep the photo's own resolution: output pixels = source pixels, the layer scale makes up the size
+  const res = Math.min(1 / im.k, 8000 / Math.max(fw, fh));
+  const W = Math.max(1, Math.round(fw * res)), H = Math.max(1, Math.round(fh * res));
+  const render = srcC => {
+    const o = mkCanvas(W, H), x = o.getContext('2d');
+    x.imageSmoothingQuality = 'high';
+    x.setTransform(W / fw, 0, 0, H / fh, W / 2, H / 2);
+    x.translate(im.cx - fcx, im.cy - fcy); x.rotate(im.a); x.scale(im.k, im.k);
+    x.drawImage(srcC, -srcC.width / 2, -srcC.height / 2);
+    return o;
+  };
+  pushHistory();
+  const center = csToDoc(cs, fcx, fcy);
+  if (!cs.kept) for (const k of ['_matte', '_aiMatte', '_origCanvas']) if (L[k] && L[k].width === cs.sw && L[k].height === cs.sh) L[k] = render(L[k]); else L[k] = null;
+  else { L._matte = L._aiMatte = L._origCanvas = null; }
+  L._hints = null; L._baseMatte = null;
+  L.canvas = render(cs.src);
+  L.mask = cs.srcMask ? render(cs.srcMask) : null;
+  L.x = center.x; L.y = center.y;
+  L.sx *= fw / W; L.sy *= fh / H;
+  const whole = Math.abs(im.a) < 1e-6 && W === cs.sw && H === cs.sh && Math.abs((im.cx - fcx) * W / fw) < 0.5 && Math.abs((im.cy - fcy) * H / fh) < 0.5;
+  if (whole) { delete L.cropSrc; delete L.cropSrcMask; delete L.cropT; }
+  else {
+    L.cropSrc = cs.src; L.cropSrcMask = cs.srcMask;
+    L.cropT = { ox: (im.cx - fcx) * W / fw, oy: (im.cy - fcy) * H / fh, k: im.k * W / fw, a: im.a, sig: canvasSig(L.canvas), msig: L.mask ? canvasSig(L.mask) : null };
+  }
+  csEnd(cs);
+  toast('Cropped. Tap Crop again any time to change it.');
+};
+Tools.cropReset = () => {
+  const cs = Tools.cs; if (!cs) return;
+  const im = cs.im, k = im.k;
+  im.a = 0; im.k = k;
+  const hw = cs.sw * k / 2, hh = cs.sh * k / 2;
+  cs.fr = { x0: im.cx - hw, y0: im.cy - hh, x1: im.cx + hw, y1: im.cy + hh };
+  cs.ratio = 'free'; cs.kBase = im.k;
+  UI.cropBar(true); csFrameView(cs); markDirty(true);
+};
+Tools.cropRatio = r => {
+  const cs = Tools.cs; if (!cs) return;
+  cs.ratio = r;
+  if (r !== 'free') {
+    const rr = r === 'orig' ? (cs.sw * Math.abs(cs.L.sx)) / (cs.sh * Math.abs(cs.L.sy)) : +r, rho = csRho(cs, rr);
+    // biggest frame of that shape the photo can fill, centred on the photo
+    const im = cs.im, test = s => { const w = s, h = s / rho; return { x0: im.cx - w / 2, y0: im.cy - h / 2, x1: im.cx + w / 2, y1: im.cy + h / 2 }; };
+    let lo = 0, hi = Math.hypot(cs.sw, cs.sh) * im.k * 2;
+    for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (csCovers(cs, test(m))) lo = m; else hi = m; }
+    cs.fr = test(lo * 0.999);
+    csFrameView(cs);
+  }
+  UI.cropBar(true); markDirty(true);
+};
+Tools.cropStraighten = deg => {
+  const cs = Tools.cs; if (!cs) return;
+  cs.im.a = deg * DEG; cs.im.k = cs.kBase; csFit(cs); markDirty(true);
+};
+Tools.cropZoom = f => {
+  const cs = Tools.cs; if (!cs) return;
+  const km = csKmin(cs, cs.fr, cs.im.a);
+  cs.im.k = km * f; cs.kBase = cs.im.k; csFit(cs); markDirty(true);
+};
+/* pointer handling inside a crop session */
+function cropDown(sp) {
+  const cs = Tools.cs, f = cs.fr, D = Tools;
+  const q = frCorners(f).map(([x, y]) => csScreen(cs, x, y));
+  for (let i = 0; i < 4; i++) if (Math.hypot(sp.x - q[i].x, sp.y - q[i].y) < 30) { D.drag = { kind: 'cropC', i, f0: { ...f } }; return; }
+  if (cs.ratio === 'free') {
+    const mids = [[(f.x0 + f.x1) / 2, f.y0, 'y0'], [f.x1, (f.y0 + f.y1) / 2, 'x1'], [(f.x0 + f.x1) / 2, f.y1, 'y1'], [f.x0, (f.y0 + f.y1) / 2, 'x0']];
+    for (const [x, y, side] of mids) { const s = csScreen(cs, x, y); if (Math.hypot(sp.x - s.x, sp.y - s.y) < 26) { D.drag = { kind: 'cropE', side, f0: { ...f } }; return; } }
+  }
+  const P = csFromScreen(cs, sp), im = cs.im;
+  const l = rot2(P.x - im.cx, P.y - im.cy, -im.a), onImg = Math.abs(l.x / im.k) <= cs.sw / 2 && Math.abs(l.y / im.k) <= cs.sh / 2;
+  const inFrame = P.x >= f.x0 && P.x <= f.x1 && P.y >= f.y0 && P.y <= f.y1;
+  if (onImg || inFrame) { D.drag = { kind: 'cropPan', P0: P, c0: { x: im.cx, y: im.cy } }; return; }
+  D.drag = { kind: 'cropOut', sp0: sp, px: S.view.px, py: S.view.py, moved: false };
+}
+function cropMove(sp) {
+  const cs = Tools.cs, d = Tools.drag; if (!d) return;
+  if (d.kind === 'cropPan') { const P = csFromScreen(cs, sp); cs.im.cx = d.c0.x + P.x - d.P0.x; cs.im.cy = d.c0.y + P.y - d.P0.y; csFit(cs); markDirty(true); return; }
+  if (d.kind === 'cropOut') { const dx = sp.x - d.sp0.x, dy = sp.y - d.sp0.y; if (Math.hypot(dx, dy) > 6) d.moved = true; if (d.moved) { S.view.px = d.px + dx; S.view.py = d.py + dy; markDirty(true); } return; }
+  const P = csFromScreen(cs, sp), f0 = d.f0, mn = csMinSize(cs);
+  let f1 = { ...f0 };
+  if (d.kind === 'cropE') {
+    if (d.side === 'x0') f1.x0 = Math.min(P.x, f0.x1 - mn); if (d.side === 'x1') f1.x1 = Math.max(P.x, f0.x0 + mn);
+    if (d.side === 'y0') f1.y0 = Math.min(P.y, f0.y1 - mn); if (d.side === 'y1') f1.y1 = Math.max(P.y, f0.y0 + mn);
+  } else {
+    const i = d.i, ax = i === 0 || i === 3 ? f0.x1 : f0.x0, ay = i < 2 ? f0.y1 : f0.y0, sx = i === 0 || i === 3 ? -1 : 1, sy = i < 2 ? -1 : 1;
+    let w = Math.max(mn, sx * (P.x - ax)), h = Math.max(mn, sy * (P.y - ay));
+    if (cs.ratio !== 'free') { const rr = cs.ratio === 'orig' ? (cs.sw * Math.abs(cs.L.sx)) / (cs.sh * Math.abs(cs.L.sy)) : +cs.ratio, rho = csRho(cs, rr); if (w / h > rho) h = w / rho; else w = h * rho; }
+    const xa = ax + sx * w, ya = ay + sy * h;
+    f1 = { x0: Math.min(ax, xa), x1: Math.max(ax, xa), y0: Math.min(ay, ya), y1: Math.max(ay, ya) };
+  }
+  // the frame stops at the photo's edge (like Canva)
+  if (!csCovers(cs, f1)) {
+    const mix = t => ({ x0: f0.x0 + (f1.x0 - f0.x0) * t, y0: f0.y0 + (f1.y0 - f0.y0) * t, x1: f0.x1 + (f1.x1 - f0.x1) * t, y1: f0.y1 + (f1.y1 - f0.y1) * t });
+    let lo = 0, hi = 1; for (let k = 0; k < 18; k++) { const m = (lo + hi) / 2; if (csCovers(cs, mix(m))) lo = m; else hi = m; }
+    f1 = mix(lo);
+  }
+  cs.fr = f1; markDirty(true);
+}
+function cropUp() {
+  const d = Tools.drag; Tools.drag = null;
+  if (d && d.kind === 'cropOut' && !d.moved) Tools.cropDone(); // tap outside the photo = done (Canva)
+  markDirty(true);
+}
+function cropPinchStart(a, b) {
+  const cs = Tools.cs, c = csFromScreen(cs, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  Tools.drag = null;
+  return { crop: true, d: Math.hypot(a.x - b.x, a.y - b.y), c, k: cs.im.k, cx: cs.im.cx, cy: cs.im.cy };
+}
+function cropPinchMove(g, a, b) {
+  const cs = Tools.cs, im = cs.im, d = Math.hypot(a.x - b.x, a.y - b.y), c = csFromScreen(cs, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const km = csKmin(cs, cs.fr, im.a);
+  const k = clamp(g.k * d / g.d, km, km * 12), r = k / g.k;
+  im.k = k; im.cx = c.x + (g.cx - g.c.x) * r; im.cy = c.y + (g.cy - g.c.y) * r;
+  csFit(cs); cs.kBase = im.k; markDirty(true);
+  UI.cropBar(true, true);
+}
+/* draw: dim design, faded full photo, bright part inside the frame, Canva-style handles */
+function cropOverlay(c) {
+  const cs = Tools.cs; if (!cs) return;
+  if (!S.doc.layers.includes(cs.L)) { csEnd(cs); return; }
+  const z = S.view.zoom, m = layerMatrix(cs.L), im = cs.im, f = cs.fr;
+  const toImg = () => { c.translate(S.view.px, S.view.py); c.scale(z, z); c.transform(m.a, m.b, m.c, m.d, m.e, m.f); c.translate(im.cx, im.cy); c.rotate(im.a); c.scale(im.k, im.k); };
+  const q = frCorners(f).map(([x, y]) => csScreen(cs, x, y));
+  const quad = () => { c.beginPath(); q.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); };
+  c.save();
+  c.fillStyle = 'rgba(24,20,16,.55)'; c.fillRect(0, 0, view.clientWidth, view.clientHeight);
+  c.save(); toImg(); c.globalAlpha = 0.42; c.imageSmoothingQuality = 'high'; c.drawImage(cs.show, -cs.sw / 2, -cs.sh / 2); c.restore();
+  c.save(); quad(); c.clip(); toImg(); c.imageSmoothingQuality = 'high'; c.drawImage(cs.show, -cs.sw / 2, -cs.sh / 2); c.restore();
+  // frame + thirds grid
+  c.strokeStyle = '#fff'; c.lineWidth = 2; c.shadowColor = 'rgba(0,0,0,.35)'; c.shadowBlur = 4; quad(); c.stroke();
+  const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  c.lineWidth = 1; c.globalAlpha = Tools.drag ? 0.75 : 0.35;
+  for (const t of [1 / 3, 2 / 3]) { const a1 = lerp(q[0], q[1], t), b1 = lerp(q[3], q[2], t), a2 = lerp(q[0], q[3], t), b2 = lerp(q[1], q[2], t); c.beginPath(); c.moveTo(a1.x, a1.y); c.lineTo(b1.x, b1.y); c.moveTo(a2.x, a2.y); c.lineTo(b2.x, b2.y); c.stroke(); }
+  c.globalAlpha = 1; c.lineWidth = 5; c.lineCap = 'round'; c.lineJoin = 'round';
+  const L = Math.min(22, Math.hypot(q[1].x - q[0].x, q[1].y - q[0].y) / 3, Math.hypot(q[3].x - q[0].x, q[3].y - q[0].y) / 3);
+  const unit = (a, b) => { const dx = b.x - a.x, dy = b.y - a.y, n = Math.hypot(dx, dy) || 1; return { x: dx / n, y: dy / n }; };
+  for (let i = 0; i < 4; i++) { // L-shaped corners
+    const p = q[i], u = unit(p, q[(i + 1) % 4]), v = unit(p, q[(i + 3) % 4]);
+    c.beginPath(); c.moveTo(p.x + u.x * L, p.y + u.y * L); c.lineTo(p.x, p.y); c.lineTo(p.x + v.x * L, p.y + v.y * L); c.stroke();
+  }
+  if (cs.ratio === 'free') for (let i = 0; i < 4; i++) { // edge bars
+    const a = q[i], b = q[(i + 1) % 4], mid = lerp(a, b, 0.5), u = unit(a, b), h = Math.min(14, Math.hypot(b.x - a.x, b.y - a.y) / 5);
+    c.beginPath(); c.moveTo(mid.x - u.x * h, mid.y - u.y * h); c.lineTo(mid.x + u.x * h, mid.y + u.y * h); c.stroke();
+  }
+  c.restore();
+}

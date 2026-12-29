@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '20 (29 Dec 2026)';
+const APP_VERSION = '21 (29 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -115,11 +115,15 @@ UI.renderTools = () => {
   }
 };
 UI.setTool = id => {
+  if (Tools.cs && id !== 'crop') Tools.cropDone();
   if (S.tool === 'crop' && id !== 'crop') Tools.crop = null;
   if (id !== 'brush' && Tools.cutoutRefine) { Tools.cutoutRefine = null; Tools.hintMode = null; S.editMask = false; $('maskTag').style.display = 'none'; }
   S.tool = id;
   if (id === 'crop') {
-    if (!S.opt.crop.userSet) { const L = curLayer(); S.opt.crop.target = L && L.type === 'raster' && !L.locked && S.doc.layers.length > 1 ? 'layer' : 'canvas'; }
+    const L = curLayer();
+    if (!S.opt.crop.userSet) S.opt.crop.target = L && L.type === 'raster' && !L.locked && (S.doc.layers.indexOf(L) > 0 || L.cropSrc) ? 'layer' : 'canvas';
+    if (S.opt.crop.target === 'layer' && L && L.type === 'raster' && !L.locked) { S.opt.crop.userSet = false; if (Tools.cropStart(L)) { toast('Drag the corners. Drag the photo to move it, pinch to zoom.', 2600); return; } }
+    if (S.opt.crop.target === 'layer') { S.opt.crop.target = 'canvas'; if (L && (L.type === 'text' || L.type === 'shape')) toast('Crop works on photos. Cropping the whole design instead.', 2600); }
     initCrop();
   }
   UI.renderTools(); UI.renderOpts(); markDirty(true);
@@ -154,6 +158,8 @@ UI.renderOpts = () => {
     h += seg('select.op', [['new', 'New'], ['add', 'Add'], ['sub', 'Subtract'], ['int', 'Intersect']], O.select.op);
     if (O.select.shape === 'wand') h += optSlider('fill.tol', 'Tolerance', 0, 128, 1, O.fill.tol);
     h += `<button class="pill" data-act="selAll">All</button><button class="pill" data-act="desel">Deselect</button><button class="pill" data-act="inv">Invert</button><button class="pill" data-act="feather">Feather…</button><button class="pill" data-act="copyL">Layer via copy</button><button class="pill" data-act="delSel">Delete pixels</button>`;
+  } else if (t === 'crop' && Tools.cs) {
+    h += seg('crop.target', [['layer', 'Photo'], ['canvas', 'Whole design']], 'layer') + ``;
   } else if (t === 'crop') {
     h += seg('crop.target', [['layer', 'Selected photo'], ['canvas', 'Whole design']], O.crop.target);
     h += seg('crop.ratio', [[0, 'Free'], [1, '1:1'], [0.8, '4:5'], [0.5625, '9:16'], [1.7778, '16:9'], [0.7071, 'A4']], O.crop.ratio);
@@ -199,7 +205,12 @@ UI.renderOpts = () => {
   o.querySelectorAll('[data-seg]').forEach(sg => sg.querySelectorAll('button').forEach(btn => btn.onclick = () => {
     const [a, b] = sg.dataset.seg.split('.'); let v = btn.dataset.v;
     if (v === 'true') v = true; else if (v === 'false') v = false; else if (!isNaN(+v) && v !== '') v = +v;
-    S.opt[a][b] = v; if (a === 'crop') { if (b === 'target') S.opt.crop.userSet = true; initCrop(); markDirty(true); } UI.renderOpts(); if (a === 'select') UI.renderTools();
+    S.opt[a][b] = v; if (a === 'crop') {
+      if (b === 'target') S.opt.crop.userSet = true;
+      if (b === 'target' && v === 'canvas' && Tools.cs) { Tools.cropCancel(); S.opt.crop.target = 'canvas'; S.tool = 'crop'; UI.renderTools(); }
+      if (b === 'target' && v === 'layer' && !Tools.cs) { const L = curLayer(); if (L && L.type === 'raster' && Tools.cropStart(L)) return; S.opt.crop.target = 'canvas'; toast('Select a photo to crop it'); }
+      initCrop(); markDirty(true);
+    } UI.renderOpts(); if (a === 'select') UI.renderTools();
   }));
   o.querySelectorAll('[data-act]').forEach(btn => btn.onclick = () => optAction(btn.dataset.act));
 };
@@ -1557,6 +1568,36 @@ function layerAction(a, only) {
   markDirty(true);
 }
 
+/* ---------- crop panel (Canva style) ---------- */
+UI.cropBar = (show, slidersOnly) => {
+  let bar = $('cropBar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'cropBar'; $('stage').appendChild(bar); }
+  document.body.classList.toggle('cropping', !!show);
+  if (!show) { bar.hidden = true; return; }
+  const cs = Tools.cs; if (!cs) return;
+  const zf = cs.im.k / Math.max(1e-9, csKmin(cs, cs.fr, cs.im.a));
+  const deg = Math.round(cs.im.a / DEG);
+  if (slidersOnly && !bar.hidden) { const z = $('crZ'); if (z) { z.value = Math.min(5, zf); $('crZo').textContent = Math.round(zf * 100) + '%'; } return; }
+  bar.hidden = false;
+  bar.innerHTML = `<div class="crTop"><button class="crX" id="crCancel" aria-label="Cancel crop"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button><b>Crop</b><button class="crReset" id="crReset">Reset</button><button class="crDone" id="crDone"><svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>Done</button></div>
+    <div class="crRatios">${CROP_RATIOS.map(([v, l]) => `<button data-r="${v}" class="${String(cs.ratio) === String(v) ? 'on' : ''}">${ratioIcon(v)}<span>${l}</span></button>`).join('')}</div>
+    <label class="crRow"><span>Straighten</span><input type="range" id="crS" min="-45" max="45" step="1" value="${deg}"><b id="crSo">${deg}°</b></label>
+    <label class="crRow"><span>Zoom</span><input type="range" id="crZ" min="1" max="5" step="0.01" value="${Math.min(5, zf)}"><b id="crZo">${Math.round(zf * 100)}%</b></label>`;
+  $('crCancel').onclick = () => Tools.cropCancel();
+  $('crDone').onclick = () => Tools.cropDone();
+  $('crReset').onclick = () => Tools.cropReset();
+  bar.querySelectorAll('[data-r]').forEach(b => b.onclick = () => Tools.cropRatio(b.dataset.r === 'free' || b.dataset.r === 'orig' ? b.dataset.r : +b.dataset.r));
+  $('crS').oninput = e => { const v = +e.target.value; $('crSo').textContent = v + '°'; Tools.cropStraighten(v); UI.cropBar(true, true); };
+  $('crS').onchange = () => { cs.kBase = cs.im.k; csFrameView(cs); };
+  $('crZ').onchange = () => csFrameView(cs);
+  $('crZ').oninput = e => { const v = +e.target.value; $('crZo').textContent = Math.round(v * 100) + '%'; Tools.cropZoom(v); };
+};
+function ratioIcon(v) {
+  if (v === 'free') return '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+  if (v === 'orig') return '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m21 16-5-4-8 7"/></svg>';
+  const r = +v, w = r >= 1 ? 16 : 16 * r, h = r >= 1 ? 16 / r : 16;
+  return `<svg viewBox="0 0 24 24"><rect x="${12 - w / 2}" y="${12 - h / 2}" width="${w}" height="${h}" rx="2"/></svg>`;
+}
 UI.placeCtxBar = () => {
   const L = curLayer(), d = Tools.drag;
   const busy = d && /^(move|scale|sx|sy|rot|pan|marquee|lasso|shape|grad|hint|crop)/.test(d.kind);

@@ -97,6 +97,18 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .shapegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:8px}
 .shapegrid button{display:grid;justify-items:center;gap:4px;padding:10px 4px;border-radius:14px;background:var(--panel2);color:var(--ink);font-size:12px}
 .shapegrid img{width:40px;height:40px}
+#cropBar{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);width:calc(100% - 20px);max-width:560px;z-index:6;background:var(--panel);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shade);padding:10px 12px 12px;display:flex;flex-direction:column;gap:8px}
+#cropBar .crTop{display:flex;align-items:center;gap:8px}#cropBar .crTop b{flex:1;font-size:17px}
+#cropBar .crX{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:var(--panel2);color:var(--ink)}#cropBar .crX svg{width:18px;height:18px;stroke:currentColor;stroke-width:2.2;fill:none}
+#cropBar .crReset{height:38px;padding:0 14px;border-radius:999px;background:var(--panel2);color:var(--ink);font-weight:600}
+#cropBar .crDone{height:38px;padding:0 16px 0 12px;border-radius:999px;background:var(--accG);color:#fff;font-weight:700;display:flex;align-items:center;gap:6px;box-shadow:0 6px 16px rgba(255,91,31,.3)}#cropBar .crDone svg{width:18px;height:18px;stroke:#fff;stroke-width:2.6;fill:none}
+#cropBar .crRatios{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:0 -4px;padding:2px 4px}#cropBar .crRatios::-webkit-scrollbar{display:none}
+#cropBar .crRatios button{flex:none;min-width:58px;padding:6px 6px 5px;border-radius:14px;display:grid;justify-items:center;gap:2px;color:var(--mute);font-size:12px;font-weight:600;border:1.5px solid transparent;background:var(--panel2)}
+#cropBar .crRatios button svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.8;fill:none}
+#cropBar .crRatios button.on{color:var(--acc);border-color:var(--acc);background:var(--accSoft)}
+#cropBar .crRow{display:grid;grid-template-columns:84px 1fr 48px;align-items:center;gap:8px;font-size:13px;color:var(--mute)}#cropBar .crRow b{color:var(--ink);text-align:right;font-size:13px}
+#cropBar .crRow input{width:100%;accent-color:var(--acc)}
+body.cropping #zoomCtl,body.cropping #ctxBar{display:none!important}
 #ctxBar{position:absolute;z-index:4;display:flex;gap:2px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shade);transform:translateX(-50%)}
 #ctxBar[hidden],#ctxMenu[hidden]{display:none}
 #ctxBar button{width:40px;height:40px;display:grid;place-items:center;border-radius:12px;color:var(--ink)}

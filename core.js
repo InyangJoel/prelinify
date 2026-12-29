@@ -369,7 +369,7 @@ function compositeInto(tctx, W, H, opts = {}) {
     // gather clipped layers above
     const clips = [];
     for (let j = i + 1; j < layers.length && layers[j].clip; j++) clips.push(layers[j]);
-    if (!L.visible) continue;
+    if (!L.visible || L._cropHide) continue;
     const visClips = clips.filter(c => c.visible);
     if (!visClips.length && !(L.mask && L.maskOn) && !hasFx(L)) {
       // fast path
@@ -475,6 +475,7 @@ function pushHistory(key) {
   scheduleAutosave();
 }
 function undo() {
+  if (typeof Tools !== 'undefined' && Tools.cs) { Tools.cropCancel(); return; }
   if (!S.history.length) return;
   S.future.push(snapshot());
   restore(S.history.pop());
@@ -482,6 +483,7 @@ function undo() {
   markDirty(); UI.refreshAll(); toast('Undo');
 }
 function redo() {
+  if (typeof Tools !== 'undefined' && Tools.cs) { Tools.cropCancel(); return; }
   if (!S.future.length) return;
   S.history.push(snapshot());
   restore(S.future.pop());
@@ -820,6 +822,9 @@ async function serializeDoc() {
   for (const L of S.doc.layers) {
     const o = snapLayer(L);
     delete o.canvas; delete o.mask; delete o._matte; delete o._hints; delete o._aiMatte; delete o._baseMatte; delete o._origCanvas;
+    delete o.cropSrc; delete o.cropSrcMask; delete o._cropHide;
+    if (L.cropSrc && typeof cropKeepOk === 'function' && cropKeepOk(L)) { o.cropSrc = L.cropSrc.toDataURL('image/png'); if (L.cropSrcMask) o.cropSrcMask = L.cropSrcMask.toDataURL('image/png'); }
+    else delete o.cropT;
     if (L.canvas) o.canvas = L.canvas.toDataURL('image/png');
     if (L.mask) o.mask = L.mask.toDataURL('image/png');
     layers.push(o);
@@ -838,6 +843,7 @@ async function deserializeDoc(json) {
     if (o.canvas) { const im = await loadImg(o.canvas); L.canvas = mkCanvas(im.width, im.height); L.canvas.getContext('2d').drawImage(im, 0, 0); }
     if (o.mask) { const im = await loadImg(o.mask); L.mask = mkCanvas(im.width, im.height); L.mask.getContext('2d').drawImage(im, 0, 0); }
     else L.mask = null;
+    for (const k of ['cropSrc', 'cropSrcMask']) if (o[k]) { const im = await loadImg(o[k]); L[k] = mkCanvas(im.width, im.height); L[k].getContext('2d').drawImage(im, 0, 0); }
     layers.push(L);
   }
   S.doc = { w: d.w, h: d.h, name: d.name || 'Untitled', layers, selId: d.selId || layers[layers.length - 1].id, pid: d.pid || null };
