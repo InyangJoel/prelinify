@@ -457,7 +457,12 @@ function toolDown(sp, p, e) {
     startStroke(L, p, e, 'dodge');
     return;
   }
-  if (t === 'fill') { doFill(p); toolActive = false; return; }
+  if (t === 'fill') {
+    const H = S.editMask ? null : hitLayer(p.x, p.y), C = curLayer();
+    const V = H && (H.type === 'shape' || H.type === 'text') ? H : !H && C && !C.locked && (C.type === 'shape' || C.type === 'text') ? C : null;
+    if (V) { pushHistory(); setLayerFill(V, S.fgGrad || S.fg); if (V.type === 'shape') V.fillOn = true; S.doc.selId = V.id; Tools.multi.clear(); markDirty(); UI.refreshAll(); toolActive = false; return; }
+    doFill(p); toolActive = false; return;
+  }
   if (t === 'grad') {
     const L = needRaster('The Gradient'); if (!L) { toolActive = false; return; }
     D.drag = { kind: 'grad', p0: p, p1: p, L };
@@ -575,7 +580,7 @@ function toolUp(sp, p, e) {
       addLayer(L);
     } else {
       pushHistory();
-      addLayer(shapeLayer(k, Math.max(4, r.w), Math.max(4, r.h), r.x + r.w / 2, r.y + r.h / 2));
+      { const NL = shapeLayer(k, Math.max(4, r.w), Math.max(4, r.h), r.x + r.w / 2, r.y + r.h / 2); if (S.fgGrad && NL.fillOn) setLayerFill(NL, S.fgGrad); addLayer(NL); }
     }
     S.tool = 'move'; UI.renderTools(); UI.renderOpts();
     toast('Shape added. Switched to Move so you can adjust it.');

@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '19 (28 Dec 2026)';
+const APP_VERSION = '20 (29 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -71,7 +71,19 @@ UI.renderSwatches = () => { $('fgSw').style.background = S.fgGrad ? gradCss(S.fg
 /* one place to open the picker for a layer's fill (solid or gradient) */
 UI.pickLayerFill = (L, after) => openColor(L.type === 'text' ? L.color : L.fill,
   c => { pushHistory('lf' + L.id); setLayerFill(L, c); markDirty(); after && after(); }, L.name + ' fill',
-  { grad: L.grad ? layerGrad(L) : null, onGradient: g => { pushHistory('lf' + L.id); setLayerFill(L, g); markDirty(); after && after(); } });
+  { layer: L, grad: L.grad ? layerGrad(L) : null, onGradient: g => { pushHistory('lf' + L.id); setLayerFill(L, g); markDirty(); after && after(); } });
+/* the selected text/shape layer that the color chip recolors directly */
+function colorTarget(L) {
+  if (!L || L.locked || !(L.type === 'text' || L.type === 'shape')) return false;
+  const t = S.tool;
+  return t === 'move' || t === 'fill' || (t === 'text' && L.type === 'text') || (t === 'shape' && L.type === 'shape');
+}
+/* keep the foreground in step so the next shape or text gets the same color */
+function fgFromLayer(L) {
+  S.fg = L.type === 'text' ? L.color : L.fill;
+  S.fgGrad = L.grad ? cloneGrad(layerGrad(L)) : null;
+  UI.renderSwatches();
+}
 UI.pickForeground = after => openColor(S.fg,
   c => { S.fg = c; S.fgGrad = null; UI.renderSwatches(); after && after(); }, 'Foreground color',
   { grad: S.fgGrad, onGradient: g => { S.fgGrad = g; S.fg = [...g.stops].sort((a, b) => a.p - b.p)[0].c; UI.renderSwatches(); after && after(); } });
@@ -83,6 +95,7 @@ $('undoBtn').onclick = undo; $('redoBtn').onclick = redo;
   $('zIn').onclick = () => zoomAt(mid(), S.view.zoom * 1.25);
   $('zOut').onclick = () => zoomAt(mid(), S.view.zoom / 1.25);
   $('zoomTag').onclick = () => fitView(); }
+$('addBtn').onclick = () => { if (sheetKind === 'add') UI.closeSheet(); else UI.openAdd(); };
 $('layersBtn').onclick = () => { if (sheetKind === 'layers') UI.closeSheet(); else UI.openLayers(); };
 $('adjBtn').onclick = () => { if (sheetKind === 'adjust') UI.closeSheet(); else Adjust.openList(); };
 $('menuBtn').onclick = () => UI.openMenu();
@@ -111,7 +124,11 @@ UI.setTool = id => {
   }
   UI.renderTools(); UI.renderOpts(); markDirty(true);
   const t = TOOL_LIST.find(x => x[0] === id);
-  if (t) toast(t[3], 2600);
+  const L = curLayer();
+  if (id === 'fill' && L && !L.locked && (L.type === 'shape' || L.type === 'text')) {
+    UI.pickLayerFill(L, () => { fgFromLayer(L); UI.renderOpts(); });
+    toast(`Pick a color: "${L.name}" changes as you pick`, 2600);
+  } else if (t) toast(t[3], 2600);
   const btn = [...$('tools').querySelectorAll('.t')][TOOL_LIST.findIndex(x => x[0] === id)];
   btn && btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 };
@@ -124,13 +141,13 @@ UI.renderOpts = () => {
   const name = (TOOL_LIST.find(x => x[0] === t) || [, ''])[1];
   let h = `<span class="tname">${name}</span>`;
   const L = curLayer();
-  const lc = L && (t === 'move' || t === 'text') && !L.locked && (L.type === 'text' || L.type === 'shape') ? layerFillCss(L) : null;
-  if (t !== 'hand' && t !== 'crop' && t !== 'blurtool') h += `<label>${lc ? 'Layer color' : 'Color'}<button class="cchip" id="optChip" data-act="pickColor" style="background:${lc || (S.fgGrad ? gradCss(S.fgGrad) : S.fg)}" aria-label="Pick color"></button></label>`;
+  const lc = colorTarget(L) ? layerFillCss(L) : null;
+  if (t !== 'hand' && t !== 'crop' && t !== 'blurtool') h += `<label>${lc ? (L.type === 'shape' ? 'Shape fill' : L.type === 'text' ? 'Text color' : 'Layer color') : t === 'shape' ? 'Fill' : 'Color'}<button class="cchip" id="optChip" data-act="pickColor" style="background:${lc || (S.fgGrad ? gradCss(S.fgGrad) : S.fg)}" aria-label="Pick color"></button></label>`;
   if (t === 'move') {
-    h += `<button class="pill ${O.move.auto ? 'on' : ''}" data-act="auto">Auto-select</button>
+    h += `<button class="pill pri" data-act="addImg">+ Photo</button><button class="pill ${O.move.auto ? 'on' : ''}" data-act="auto">Auto-select</button>
       <button class="pill" data-act="props">Transform…</button>
       <button class="pill" data-act="flipH">Flip H</button><button class="pill" data-act="flipV">Flip V</button>
-      <button class="pill" data-act="alignC">Center</button><button class="pill" data-act="reset">Reset size</button><button class="pill" data-act="addImg">Add image</button><button class="pill" data-act="delLayer">Delete layer</button>`;
+      <button class="pill" data-act="alignC">Center</button><button class="pill" data-act="reset">Reset size</button><button class="pill" data-act="delLayer">Delete layer</button>`;
     if (L && L.type === 'raster') h = h.replace('<button class="pill" data-act="props">', '<button class="pill pri" data-act="removeBg">Remove BG</button><button class="pill" data-act="props">');
   } else if (t === 'select') {
     h += seg('select.shape', [['rect', 'Rect'], ['ellipse', 'Ellipse'], ['lasso', 'Lasso'], ['wand', 'Magic wand']], O.select.shape);
@@ -163,7 +180,7 @@ UI.renderOpts = () => {
     if (L && L.type === 'text') h += `<button class="pill pri" data-act="editText">Edit text</button>`;
   } else if (t === 'shape') {
     h += seg('shape.kind', [['rect', 'Rect'], ['round', 'Rounded'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['triangle', 'Triangle'], ['star', 'Star'], ['polygon', 'Polygon'], ['burst', 'Burst'], ['heart', 'Heart'], ['arrow', 'Arrow'], ['speech', 'Speech']], O.shape.kind);
-    h += `<button class="pill ${O.shape.fill ? 'on' : ''}" data-act="shapeFill">Fill</button>` + optSlider('shape.strokeW', 'Stroke', 0, 60, 1, O.shape.strokeW, 'px');
+    h += `<button class="pill ${O.shape.fill ? '' : 'on'}" data-act="shapeFill">Outline only</button>` + optSlider('shape.strokeW', 'Stroke', 0, 60, 1, O.shape.strokeW, 'px');
   } else if (t === 'eyedrop') {
     h += seg('eyedrop.all', [[true, 'All layers'], [false, 'Current layer']], O.eyedrop.all);
   } else if (t === 'hand') {
@@ -193,9 +210,9 @@ function optAction(a) {
     case 'auto': S.opt.move.auto = !S.opt.move.auto; UI.renderOpts(); break;
     case 'fontPick': FontLib.open(L && L.type === 'text' ? L.font : S.opt.text.font, f => { S.opt.text.font = f; if (L && L.type === 'text' && !L.locked) { pushHistory('font' + L.id); L.font = f; markDirty(); } UI.renderOpts(); }); break;
     case 'pickColor': {
-      const tl = L && (S.tool === 'move' || S.tool === 'text') && !L.locked && (L.type === 'text' || L.type === 'shape') ? L : null;
+      const tl = colorTarget(L) ? L : null;
       const chip = () => $('optChip');
-      if (tl) UI.pickLayerFill(tl, () => { if (chip()) chip().style.background = layerFillCss(tl); });
+      if (tl) UI.pickLayerFill(tl, () => { if (chip()) chip().style.background = layerFillCss(tl); fgFromLayer(tl); });
       else UI.pickForeground(() => { if (chip()) chip().style.background = S.fgGrad ? gradCss(S.fgGrad) : S.fg; });
     } break;
     case 'removeBg': Cutout.run(L); break;
@@ -222,7 +239,9 @@ function optAction(a) {
     case 'contig': S.opt.fill.contiguous = !S.opt.fill.contiguous; UI.renderOpts(); break;
     case 'fillSel': fillSelection(S.fg); break;
     case 'editText': UI.openText(L); break;
-    case 'shapeFill': S.opt.shape.fill = !S.opt.shape.fill; UI.renderOpts(); break;
+    case 'shapeFill': S.opt.shape.fill = !S.opt.shape.fill;
+      if (L && L.type === 'shape' && !L.locked) { pushHistory(); L.fillOn = S.opt.shape.fill; if (!L.fillOn && !L.strokeW) { L.strokeW = 6; S.opt.shape.strokeW = 6; } markDirty(); }
+      UI.renderOpts(); break;
     case 'fit': fitView(); break;
     case 'z100': zoomAt({ x: view.clientWidth / 2, y: view.clientHeight / 2 }, 1); break;
     case 'zin': zoomAt({ x: view.clientWidth / 2, y: view.clientHeight / 2 }, S.view.zoom * 1.3); break;
@@ -657,7 +676,21 @@ function openColor(initial, onChange, title, gopt) {
     $('gPre').innerHTML = GRAD_PRESETS.map((g, i) => `<button data-gp="${i}" aria-label="Gradient preset ${i + 1}" style="flex:none;width:52px;height:36px;border-radius:10px;background:${gradCss(g)};box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)"></button>`).join('');
     $('gPre').querySelectorAll('[data-gp]').forEach(b => b.onclick = () => { G = cloneGrad(GRAD_PRESETS[+b.dataset.gp]); sel = 0; loadHex(G.stops[0].c); drawAll(); send(); });
   }
+  // on a phone, keep the layer in view above a shorter picker so the color change is visible as you pick
+  let savedView = null;
+  if (gopt && gopt.layer && S.doc) {
+    ov.classList.add('peek');
+    const card = ov.querySelector('.ovl-card'), vr = view.getBoundingClientRect(), cr = card.getBoundingClientRect(), phone = innerWidth < 900;
+    const b = selBox([gopt.layer]);
+    const availW = (phone ? vr.width : cr.left - vr.left) - 32, availH = (phone ? cr.top - vr.top : vr.height) - 24;
+    if (availH > 80 && availW > 80) {
+      savedView = { ...S.view };
+      const z = Math.min(S.view.zoom, availW / Math.max(1, b.x1 - b.x0), availH / Math.max(1, b.y1 - b.y0));
+      S.view.zoom = z; S.view.px = 16 + availW / 2 - b.cx * z; S.view.py = 12 + availH / 2 - b.cy * z; markDirty(true);
+    }
+  }
   const close = () => {
+    if (savedView) { Object.assign(S.view, savedView); savedView = null; markDirty(true); }
     const c = cur(); recentColors = [c, ...recentColors.filter(x => x !== c)].slice(0, 12);
     try { localStorage.setItem('lumen-recent', JSON.stringify(recentColors)); } catch (e) { }
     ov.hidden = true;
@@ -852,6 +885,37 @@ UI.openNew = (hasAutosave) => UI.openSheet('New document', b => {
 
 /* ---------- images ---------- */
 let pickMode = 'place';
+/* ---------- Add sheet (the orange + button) ---------- */
+const ADD_SHAPES = [['rect', 'Square'], ['round', 'Rounded'], ['ellipse', 'Circle'], ['triangle', 'Triangle'], ['star', 'Star'], ['heart', 'Heart'], ['arrow', 'Arrow'], ['speech', 'Speech'], ['burst', 'Burst'], ['polygon', 'Hexagon'], ['line', 'Line']];
+UI.openAdd = () => {
+  UI.openSheet('Add', b => {
+    const shp = k => { const c = mkCanvas(56, 56), L = { kind: k, w: 44, h: k === 'line' ? 10 : 44, fill: '#ff6a2b', fillOn: true, grad: false, stroke: '#ff6a2b', strokeW: k === 'line' ? 6 : 0, radius: 10, points: 5, inner: 0.45 }; const x = c.getContext('2d'); x.fillStyle = x.strokeStyle = '#ff6a2b'; x.lineWidth = 6; x.lineCap = 'round'; if (k === 'line') { x.beginPath(); x.moveTo(8, 28); x.lineTo(48, 28); x.stroke(); } else { x.beginPath(); shapePath(x, k, 6, 6, 44, 44, L); x.fill(); } return c.toDataURL(); };
+    b.innerHTML = `<div class="addgrid">
+        <button class="addbig pri" data-a="photo"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg><b>Photo</b><small>From your gallery or camera</small></button>
+        <button class="addbig" data-a="photocut"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="4"/></svg><b>Photo, no background</b><small>Adds it and removes the background</small></button>
+        <button class="addbig" data-a="text"><svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg><b>Text</b><small>Heading or any words</small></button>
+      </div>
+      <div class="sec">Shapes</div>
+      <div class="shapegrid">${ADD_SHAPES.map(([k, l]) => `<button data-s="${k}"><img src="${shp(k)}" alt=""><span>${l}</span></button>`).join('')}</div>`;
+    b.querySelectorAll('[data-a]').forEach(x => x.onclick = () => {
+      const a = x.dataset.a; UI.closeSheet();
+      if (a === 'photo') UI.pickImage('place'); else if (a === 'photocut') UI.pickImage('placecut');
+      else { UI.setTool('move'); UI.openText(null); }
+    });
+    b.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { UI.closeSheet(); addShapeCentered(x.dataset.s); });
+  }, 'add');
+};
+function addShapeCentered(k) {
+  if (!S.doc) return;
+  pushHistory();
+  const m = Math.min(S.doc.w, S.doc.h) * 0.4;
+  const L = k === 'line' ? shapeLayer('line', m * 1.4, Math.max(8, S.opt.shape.strokeW || 8) + 4, S.doc.w / 2, S.doc.h / 2) : shapeLayer(k, m, k === 'speech' ? m * 0.8 : m, S.doc.w / 2, S.doc.h / 2);
+  if (k === 'line') { L.strokeW = Math.max(8, S.opt.shape.strokeW || 8); L.stroke = S.fg; }
+  L.fillOn = true;
+  if (S.fgGrad) setLayerFill(L, S.fgGrad);
+  addLayer(L); UI.setTool('move'); markDirty();
+  toast('Tap the color dot (or Fill) to change its color', 2600);
+}
 UI.pickImage = mode => { pickMode = mode; $('fileImg').value = ''; $('fileImg').click(); };
 $('fileImg').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
@@ -1487,7 +1551,7 @@ function layerAction(a, only) {
     case 'crop': S.opt.crop.target = 'layer'; S.opt.crop.userSet = true; UI.setTool('crop'); break;
     case 'fx': UI.openFx(L); break;
     case 'adj': Adjust.openList(); break;
-    case 'color': optAction('pickColor'); break;
+    case 'color': if (L && (L.type === 'text' || L.type === 'shape') && !L.locked) UI.pickLayerFill(L, () => { fgFromLayer(L); UI.renderOpts(); }); else optAction('pickColor'); break;
     case 'layers': UI.openLayers(); break;
   }
   markDirty(true);
