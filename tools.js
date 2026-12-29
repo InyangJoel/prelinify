@@ -411,6 +411,7 @@ function toolDown(sp, p, e) {
     return;
   }
   if (Tools.cs) { cropDown(sp); return; }
+  if (Tools.ps) { psDown(sp); return; }
   if (t === 'crop') {
     if (S.opt.crop.target === 'layer' && !cropLayer()) {
       const L = curLayer();
@@ -487,6 +488,7 @@ function toolMove(sp, p, e) {
   const D = Tools, d = D.drag;
   if (stroke) { strokeTo(p, e); return; }
   if (Tools.cs) { cropMove(sp); return; }
+  if (Tools.ps) { psMove(sp); return; }
   if (!d) { if (S.tool === 'eyedrop') pickColor(p); return; }
   if (d.kind === 'hint') { const q = docToLocal(d.L, p.x, p.y); Cutout.paintHint(d.L, d.last, q); d.last = q; return; }
   if (d.kind === 'pan') { S.view.px = d.px + sp.x - d.sx; S.view.py = d.py + sp.y - d.sy; markDirty(true); return; }
@@ -555,6 +557,7 @@ function toolUp(sp, p, e) {
   const D = Tools, d = D.drag;
   if (stroke) { endStroke(); return; }
   if (Tools.cs) { cropUp(); return; }
+  if (Tools.ps) { psUp(); return; }
   D.drag = null; D.guides = [];
   if (d && d.kind === 'pan') {
     view.style.cursor = Tools.spacePan ? 'grab' : '';
@@ -924,6 +927,7 @@ Tools.overlay = function (c) {
     if (!D.crop || D.crop.lid !== (cl ? cl.id : null)) { if (S.opt.crop.target === 'canvas' || cl) initCrop(); else D.crop = null; }
   }
   if (Tools.cs) { cropOverlay(c); return; }
+  if (Tools.ps) { psOverlay(c); return; }
   if (S.tool === 'crop' && D.crop && S.opt.crop.target === 'canvas') {
     const cr = D.crop, q = cropQuad(cr), bd = cropBounds(), full = cropQuad({ x: 0, y: 0, w: bd.w, h: bd.h });
     const poly = pts => { pts.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); };
@@ -984,6 +988,8 @@ document.addEventListener('keydown', e => {
   if (k === '[' || k === ']') { const o = S.opt[S.tool]; if (o && o.size) { o.size = clamp(Math.round(o.size * (k === ']' ? 1.2 : 1 / 1.2)), 1, 800); UI.renderOpts(); markDirty(true); } return; }
   if (k === 'enter' && Tools.cs) { Tools.cropDone(); return; }
   if (k === 'escape' && Tools.cs) { Tools.cropCancel(); return; }
+  if (k === 'enter' && Tools.ps) { Tools.perspDone(); return; }
+  if (k === 'escape' && Tools.ps) { Tools.perspCancel(); return; }
   if (k === 'enter' && S.tool === 'crop') { applyCrop(); return; }
   if (k === 'escape') {
     if (S.tool === 'crop') { Tools.crop = null; markDirty(true); UI.renderOpts(); }
@@ -1259,5 +1265,168 @@ function cropOverlay(c) {
     const a = q[i], b = q[(i + 1) % 4], mid = lerp(a, b, 0.5), u = unit(a, b), h = Math.min(14, Math.hypot(b.x - a.x, b.y - a.y) / 5);
     c.beginPath(); c.moveTo(mid.x - u.x * h, mid.y - u.y * h); c.lineTo(mid.x + u.x * h, mid.y + u.y * h); c.stroke();
   }
+  c.restore();
+}
+
+/* =========================================================
+   Perspective / Distort (Photoshop: Edit > Transform). Drag the 4 corners.
+   Live preview with a triangle mesh, exact projective warp on Done.
+   ========================================================= */
+Tools.ps = null;
+/* 3x3 homography mapping 4 points a[i] -> b[i] */
+function homography(a, b) {
+  const A = [], B = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = a[i], [u, v] = b[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); B.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); B.push(v);
+  }
+  for (let c = 0; c < 8; c++) { // gaussian elimination
+    let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]]; [B[c], B[p]] = [B[p], B[c]];
+    const d = A[c][c] || 1e-12;
+    for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c] / d; if (!f) continue; for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k]; B[r] -= f * B[c]; }
+  }
+  const h = B.map((v, i) => v / (A[i][i] || 1e-12)); h.push(1); return h;
+}
+const hApply = (h, x, y) => { const w = h[6] * x + h[7] * y + 1; return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w]; };
+/* a bow-tie or folded quad can't be warped */
+function quadOk(q) {
+  let s = 0; for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4], c = q[(i + 2) % 4]; const z = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x); if (Math.abs(z) < 1e-6) return false; if (!s) s = Math.sign(z); else if (Math.sign(z) !== s) return false; }
+  return true;
+}
+Tools.perspStart = L => {
+  if (Tools.cs) Tools.cropDone();
+  if (!L) { toast('Select a photo first'); return; }
+  if (L.locked) { toast('This layer is locked'); return; }
+  if (L.type !== 'raster') {
+    UI.confirm(`Perspective needs "${L.name}" as pixels, like in Photoshop. Rasterize it? It will no longer be editable as ${L.type === 'text' ? 'text' : 'a shape'}.`, 'Rasterize', () => { const R = rasterize(L); trimLayer(R); Tools.perspStart(R); });
+    return;
+  }
+  const w = L.canvas.width, h = L.canvas.height;
+  // preview copy (with mask and color), at most 1200px for speed
+  const k = Math.min(1, 1200 / Math.max(w, h)), pv = mkCanvas(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))), px = pv.getContext('2d');
+  px.drawImage(L.recolor && L.recolor.on ? recoloredCanvas(L) : L.canvas, 0, 0, pv.width, pv.height);
+  if (L.mask && L.maskOn) { px.globalCompositeOperation = 'destination-in'; px.drawImage(L.mask, 0, 0, pv.width, pv.height); }
+  const q = layerCorners(L);
+  Tools.ps = { L, w, h, pv, q: q.map(p => ({ ...p })), q0: q.map(p => ({ ...p })), mode: 'persp' };
+  L._cropHide = true;
+  S.tool = 'crop'; UI.renderTools(); UI.renderOpts(); UI.perspBar(true);
+  toast('Drag a corner. Perspective moves the opposite corner too; Free distort moves one corner.', 3200);
+  markDirty();
+};
+/* shrink a rasterized text/shape layer to its pixels so the corners sit on the element */
+function trimLayer(L) {
+  const c = L.canvas, W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (d[(y * W + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return;
+  x0 = Math.max(0, x0 - 2); y0 = Math.max(0, y0 - 2); x1 = Math.min(W - 1, x1 + 2); y1 = Math.min(H - 1, y1 + 2);
+  const nw = x1 - x0 + 1, nh = y1 - y0 + 1, n = mkCanvas(nw, nh); n.getContext('2d').drawImage(c, -x0, -y0);
+  const ctr = layerMatrix(L).transformPoint(new DOMPoint(x0 + nw / 2 - W / 2, y0 + nh / 2 - H / 2));
+  if (L.mask) { const m = mkCanvas(nw, nh); m.getContext('2d').drawImage(L.mask, -x0, -y0); L.mask = m; }
+  L.canvas = n; L.x = ctr.x; L.y = ctr.y;
+}
+function psEnd() {
+  const ps = Tools.ps; if (!ps) return;
+  delete ps.L._cropHide; Tools.ps = null; Tools.drag = null;
+  UI.perspBar(false); S.tool = 'move'; UI.renderTools(); UI.renderOpts(); markDirty(); UI.refreshAll();
+}
+Tools.perspCancel = () => psEnd();
+Tools.perspReset = () => { const ps = Tools.ps; if (ps) { ps.q = ps.q0.map(p => ({ ...p })); markDirty(true); } };
+Tools.perspMode = m => { const ps = Tools.ps; if (ps) { ps.mode = m; UI.perspBar(true); } };
+Tools.perspDone = () => {
+  const ps = Tools.ps; if (!ps) return;
+  const L = ps.L;
+  if (!S.doc.layers.includes(L) || ps.q.every((p, i) => Math.hypot(p.x - ps.q0[i].x, p.y - ps.q0[i].y) < 0.5)) { psEnd(); return; }
+  toast('Applying perspective…', 1500);
+  setTimeout(() => {
+    const q = ps.q, xs = q.map(p => p.x), ys = q.map(p => p.y);
+    const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
+    let s = Math.max(1e-3, Math.min(Math.abs(L.sx), Math.abs(L.sy)));
+    s = Math.max(s, Math.sqrt((maxx - minx) * (maxy - miny) / 16e6));
+    const W = Math.max(1, Math.ceil((maxx - minx) / s)), H = Math.max(1, Math.ceil((maxy - miny) / s));
+    const hInv = homography(q.map(p => [(p.x - minx) / s, (p.y - miny) / s]), [[0, 0], [ps.w, 0], [ps.w, ps.h], [0, ps.h]]);
+    pushHistory();
+    const nc = warpCanvas(L.canvas, hInv, W, H);
+    L.mask = L.mask ? warpCanvas(L.mask, hInv, W, H, true) : null;
+    L.canvas = nc; L._matte = L._aiMatte = L._origCanvas = L._hints = L._baseMatte = null;
+    L.x = minx + W * s / 2; L.y = miny + H * s / 2; L.rot = 0; L.sx = L.sy = s;
+    psEnd();
+  }, 30);
+};
+/* exact projective warp: every output pixel looks up its source pixel (bilinear, premultiplied) */
+function warpCanvas(src, h, W, H, isMask) {
+  const sw = src.width, sh = src.height, sd = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh).data;
+  const o = mkCanvas(W, H), ox = o.getContext('2d'), id = ox.createImageData(W, H), d = id.data;
+  for (let y = 0; y < H; y++) {
+    const fy = y + 0.5;
+    for (let x = 0; x < W; x++) {
+      const fx = x + 0.5, w = h[6] * fx + h[7] * fy + 1;
+      const u = (h[0] * fx + h[1] * fy + h[2]) / w - 0.5, v = (h[3] * fx + h[4] * fy + h[5]) / w - 0.5;
+      if (u < -1 || v < -1 || u > sw || v > sh) continue;
+      const x0 = Math.floor(u), y0 = Math.floor(v), ax = u - x0, ay = v - y0;
+      let r = 0, g = 0, b = 0, a = 0;
+      for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) {
+        const sx = x0 + i, sy = y0 + j; if (sx < 0 || sy < 0 || sx >= sw || sy >= sh) continue;
+        const wt = (i ? ax : 1 - ax) * (j ? ay : 1 - ay), k = (sy * sw + sx) * 4, al = sd[k + 3] * wt;
+        r += sd[k] * al; g += sd[k + 1] * al; b += sd[k + 2] * al; a += al;
+      }
+      if (a <= 0) continue;
+      const k = (y * W + x) * 4; d[k] = r / a; d[k + 1] = g / a; d[k + 2] = b / a; d[k + 3] = a;
+    }
+  }
+  ox.putImageData(id, 0, 0); return o;
+}
+function psDown(sp) {
+  const ps = Tools.ps, qs = ps.q.map(p => toScreen(p.x, p.y));
+  for (let i = 0; i < 4; i++) if (Math.hypot(sp.x - qs[i].x, sp.y - qs[i].y) < 32) { Tools.drag = { kind: 'psC', i, p0: toDoc(sp.x, sp.y), q0: ps.q.map(p => ({ ...p })) }; return; }
+  const P = toDoc(sp.x, sp.y);
+  if (pointInQuad(P, ps.q)) { Tools.drag = { kind: 'psMove', p0: P, q0: ps.q.map(p => ({ ...p })) }; return; }
+  Tools.drag = { kind: 'psOut', sp0: sp, moved: false, px: S.view.px, py: S.view.py };
+}
+function pointInQuad(p, q) { let s = 0; for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4], z = Math.sign((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)); if (!z) continue; if (!s) s = z; else if (z !== s) return false; } return true; }
+function psMove(sp) {
+  const ps = Tools.ps, d = Tools.drag; if (!d) return;
+  if (d.kind === 'psOut') { const dx = sp.x - d.sp0.x, dy = sp.y - d.sp0.y; if (Math.hypot(dx, dy) > 6) d.moved = true; if (d.moved) { S.view.px = d.px + dx; S.view.py = d.py + dy; markDirty(true); } return; }
+  const P = toDoc(sp.x, sp.y), dx = P.x - d.p0.x, dy = P.y - d.p0.y;
+  const q = d.q0.map(p => ({ ...p }));
+  if (d.kind === 'psMove') q.forEach(p => { p.x += dx; p.y += dy; });
+  else if (ps.mode === 'free') { q[d.i].x += dx; q[d.i].y += dy; }
+  else {
+    // Photoshop Perspective: the corner on the same edge mirrors the move
+    const q0 = ps.q0, un = (a, b) => { const x = b.x - a.x, y = b.y - a.y, n = Math.hypot(x, y) || 1; return { x: x / n, y: y / n }; };
+    const ux = un(q0[0], q0[1]), uy = un(q0[0], q0[3]), lx = dx * ux.x + dy * ux.y, ly = dx * uy.x + dy * uy.y, i = d.i;
+    if (Math.abs(lx) >= Math.abs(ly)) { const j = [1, 0, 3, 2][i]; q[i].x += ux.x * lx; q[i].y += ux.y * lx; q[j].x -= ux.x * lx; q[j].y -= ux.y * lx; }
+    else { const j = [3, 2, 1, 0][i]; q[i].x += uy.x * ly; q[i].y += uy.y * ly; q[j].x -= uy.x * ly; q[j].y -= uy.y * ly; }
+  }
+  if (quadOk(q)) { ps.q = q; markDirty(true); }
+}
+function psUp() { const d = Tools.drag; Tools.drag = null; if (d && d.kind === 'psOut' && !d.moved) Tools.perspDone(); markDirty(true); }
+function psOverlay(c) {
+  const ps = Tools.ps; if (!ps) return;
+  if (!S.doc.layers.includes(ps.L)) { psEnd(); return; }
+  const L = ps.L, pw = ps.pv.width, ph = ps.pv.height, N = 10;
+  const hm = homography([[0, 0], [pw, 0], [pw, ph], [0, ph]], ps.q.map(p => { const s = toScreen(p.x, p.y); return [s.x, s.y]; }));
+  c.save(); c.globalAlpha = L.opacity ?? 1; c.imageSmoothingQuality = 'high';
+  const tri = (s0, s1, s2) => {
+    const d0 = hApply(hm, ...s0), d1 = hApply(hm, ...s1), d2 = hApply(hm, ...s2);
+    const den = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s2[0] - s0[0]) * (s1[1] - s0[1]); if (!den) return;
+    const a = ((d1[0] - d0[0]) * (s2[1] - s0[1]) - (d2[0] - d0[0]) * (s1[1] - s0[1])) / den, b = ((d1[1] - d0[1]) * (s2[1] - s0[1]) - (d2[1] - d0[1]) * (s1[1] - s0[1])) / den;
+    const cc = ((d2[0] - d0[0]) * (s1[0] - s0[0]) - (d1[0] - d0[0]) * (s2[0] - s0[0])) / den, dd = ((d2[1] - d0[1]) * (s1[0] - s0[0]) - (d1[1] - d0[1]) * (s2[0] - s0[0])) / den;
+    const mx = (d0[0] + d1[0] + d2[0]) / 3, my = (d0[1] + d1[1] + d2[1]) / 3, grow = p => { const vx = p[0] - mx, vy = p[1] - my, n = Math.hypot(vx, vy) || 1; return [p[0] + vx / n * 0.7, p[1] + vy / n * 0.7]; };
+    const e0 = grow(d0), e1 = grow(d1), e2 = grow(d2);
+    c.save(); c.beginPath(); c.moveTo(...e0); c.lineTo(...e1); c.lineTo(...e2); c.closePath(); c.clip();
+    c.transform(a, b, cc, dd, d0[0] - a * s0[0] - cc * s0[1], d0[1] - b * s0[0] - dd * s0[1]);
+    c.drawImage(ps.pv, 0, 0); c.restore();
+  };
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const x0 = pw * i / N, x1 = pw * (i + 1) / N, y0 = ph * j / N, y1 = ph * (j + 1) / N;
+    tri([x0, y0], [x1, y0], [x1, y1]); tri([x0, y0], [x1, y1], [x0, y1]);
+  }
+  c.restore();
+  const qs = ps.q.map(p => toScreen(p.x, p.y));
+  c.save(); c.strokeStyle = '#f2542d'; c.lineWidth = 1.5; c.beginPath(); qs.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); c.stroke();
+  for (const p of qs) { c.beginPath(); c.arc(p.x, p.y, 10, 0, 7); c.fillStyle = '#fff'; c.fill(); c.lineWidth = 3; c.stroke(); }
   c.restore();
 }

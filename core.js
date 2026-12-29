@@ -91,7 +91,7 @@ function shapeLayer(kind, w, h, x, y) {
   const L = baseLayer('shape', kind[0].toUpperCase() + kind.slice(1));
   Object.assign(L, {
     kind, w, h, x, y, fill: S.fg, fillOn: S.opt.shape.fill, grad: false, color2: S.bg, gradAngle: 90,
-    stroke: S.bg, strokeW: S.opt.shape.strokeW, radius: 24, points: 5, inner: 0.45
+    stroke: S.bg, strokeW: S.opt.shape.strokeW, radius: 24, points: 5, inner: 0.45, corner: 0, dash: 'solid'
   });
   return L;
 }
@@ -154,7 +154,7 @@ function layerCorners(L) {
 function drawContent(ctx, L) {
   const s = layerSize(L);
   if (L.type === 'raster') {
-    ctx.drawImage(L.canvas, -s.w / 2, -s.h / 2);
+    ctx.drawImage(L.recolor && L.recolor.on ? recoloredCanvas(L) : L.canvas, -s.w / 2, -s.h / 2);
     if (L._stroke) {
       ctx.save();
       ctx.globalAlpha = L._strokeAlpha;
@@ -195,30 +195,45 @@ function drawContent(ctx, L) {
       ctx.fillStyle = f; ctx.fill();
     }
     if (L.strokeW > 0 || L.kind === 'line') {
-      ctx.lineWidth = L.kind === 'line' ? Math.max(1, L.strokeW || 8) : L.strokeW;
+      const lw = ctx.lineWidth = L.kind === 'line' ? Math.max(1, L.strokeW || 8) : L.strokeW;
       ctx.strokeStyle = L.kind === 'line' ? L.fill : L.stroke;
-      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      ctx.lineJoin = 'round'; ctx.lineCap = L.dash === 'dot' ? 'round' : L.dash === 'dash' ? 'butt' : 'round';
+      if (L.dash === 'dash') ctx.setLineDash([lw * 3, lw * 2]); else if (L.dash === 'dot') ctx.setLineDash([0.01, lw * 2]);
       ctx.stroke();
+      ctx.setLineDash([]);
     }
   }
 }
+/* polygon with rounded corners (Canva's "corner rounding") */
+function roundPoly(ctx, pts, r) {
+  const n = pts.length;
+  if (!r || r <= 0) { pts.forEach(([px, py], i) => i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)); ctx.closePath(); return; }
+  const rr = pts.map((p, i) => { const a = pts[(i + n - 1) % n], b = pts[(i + 1) % n]; return Math.min(r, Math.hypot(p[0] - a[0], p[1] - a[1]) / 2, Math.hypot(p[0] - b[0], p[1] - b[1]) / 2); });
+  const m = [(pts[n - 1][0] + pts[0][0]) / 2, (pts[n - 1][1] + pts[0][1]) / 2];
+  ctx.moveTo(m[0], m[1]);
+  for (let i = 0; i < n; i++) { const p = pts[i], q = pts[(i + 1) % n]; ctx.arcTo(p[0], p[1], q[0], q[1], rr[i]); }
+  ctx.closePath();
+}
+/* shapes that can have their corners rounded */
+const CORNER_KINDS = ['rect', 'round', 'triangle', 'star', 'polygon', 'burst', 'arrow', 'speech'];
+function shapeCorner(L) { return L ? (L.kind === 'round' ? L.radius : L.corner || 0) : 0; }
 function shapePath(ctx, kind, x, y, w, h, L) {
-  if (kind === 'rect') ctx.rect(x, y, w, h);
+  const cr = shapeCorner(L);
+  if (kind === 'rect') { if (cr > 0 && ctx.roundRect) ctx.roundRect(x, y, w, h, Math.min(cr, Math.abs(w) / 2, Math.abs(h) / 2)); else ctx.rect(x, y, w, h); }
   else if (kind === 'round') { const r = Math.min(L ? L.radius : 24, w / 2, h / 2); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
   else if (kind === 'ellipse') ctx.ellipse(x + w / 2, y + h / 2, Math.abs(w / 2), Math.abs(h / 2), 0, 0, Math.PI * 2);
   else if (kind === 'line') { ctx.moveTo(x, y + h / 2); ctx.lineTo(x + w, y + h / 2); }
-  else if (kind === 'triangle') { ctx.moveTo(x + w / 2, y); ctx.lineTo(x + w, y + h); ctx.lineTo(x, y + h); ctx.closePath(); }
+  else if (kind === 'triangle') roundPoly(ctx, [[x + w / 2, y], [x + w, y + h], [x, y + h]], cr);
   else if (kind === 'star' || kind === 'polygon' || kind === 'burst') {
     const n = L ? L.points : 5, cx = x + w / 2, cy = y + h / 2;
     const inner = kind === 'polygon' ? 1 : kind === 'burst' ? 0.78 : (L ? L.inner : 0.45);
-    const pts = kind === 'polygon' ? n : (kind === 'burst' ? Math.max(n, 12) : n) * 2;
+    const pts = kind === 'polygon' ? n : (kind === 'burst' ? Math.max(n, 12) : n) * 2, P = [];
     for (let i = 0; i < pts; i++) {
       const a = -Math.PI / 2 + i * Math.PI * 2 / pts;
       const r = (kind === 'polygon' || i % 2 === 0) ? 1 : inner;
-      const px = cx + Math.cos(a) * w / 2 * r, py = cy + Math.sin(a) * h / 2 * r;
-      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+      P.push([cx + Math.cos(a) * w / 2 * r, cy + Math.sin(a) * h / 2 * r]);
     }
-    ctx.closePath();
+    roundPoly(ctx, P, cr);
   } else if (kind === 'heart') {
     const cx = x + w / 2;
     ctx.moveTo(cx, y + h * 0.3);
@@ -228,11 +243,9 @@ function shapePath(ctx, kind, x, y, w, h, L) {
     ctx.bezierCurveTo(x + w, y, cx, y, cx, y + h * 0.3);
     ctx.closePath();
   } else if (kind === 'arrow') {
-    ctx.moveTo(x, y + h * 0.3); ctx.lineTo(x + w * 0.6, y + h * 0.3); ctx.lineTo(x + w * 0.6, y);
-    ctx.lineTo(x + w, y + h / 2); ctx.lineTo(x + w * 0.6, y + h); ctx.lineTo(x + w * 0.6, y + h * 0.7);
-    ctx.lineTo(x, y + h * 0.7); ctx.closePath();
+    roundPoly(ctx, [[x, y + h * 0.3], [x + w * 0.6, y + h * 0.3], [x + w * 0.6, y], [x + w, y + h / 2], [x + w * 0.6, y + h], [x + w * 0.6, y + h * 0.7], [x, y + h * 0.7]], cr);
   } else if (kind === 'speech') {
-    const r = Math.min(w, h) * 0.18;
+    const r = L && L.corner != null ? Math.min(L.corner, Math.abs(w) / 2, Math.abs(h * 0.78) / 2) : Math.min(w, h) * 0.18;
     ctx.roundRect ? ctx.roundRect(x, y, w, h * 0.78, r) : ctx.rect(x, y, w, h * 0.78);
     ctx.moveTo(x + w * 0.22, y + h * 0.76); ctx.lineTo(x + w * 0.16, y + h); ctx.lineTo(x + w * 0.42, y + h * 0.76);
   }
@@ -288,6 +301,37 @@ function applyLayerTransform(ctx, L) {
   ctx.setTransform(RS, 0, 0, RS, 0, 0);
   ctx.translate(L.x, L.y); ctx.rotate(L.rot * DEG); ctx.scale(L.sx, L.sy);
 }
+/* ---------- Color a photo (or any layer): tint, solid fill, duotone ---------- */
+function recolorInto(src, out, r) {
+  const W = src.width, H = src.height, amt = clamp(r.amount ?? 1, 0, 1);
+  const t = mkCanvas(W, H), x = t.getContext('2d');
+  if (r.mode === 'duotone') {
+    const sx = src.getContext('2d', { willReadFrequently: true }), id = sx.getImageData(0, 0, W, H), d = id.data;
+    const a = hexToRgb(r.color2 || '#14213d'), b = hexToRgb(r.color || '#ff6a2b');
+    for (let i = 0; i < d.length; i += 4) {
+      if (!d[i + 3]) continue;
+      const l = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255;
+      d[i] = a.r + (b.r - a.r) * l; d[i + 1] = a.g + (b.g - a.g) * l; d[i + 2] = a.b + (b.b - a.b) * l;
+    }
+    x.putImageData(id, 0, 0);
+  } else {
+    x.drawImage(src, 0, 0);
+    x.globalCompositeOperation = r.mode === 'fill' ? 'source-in' : 'color';
+    x.fillStyle = r.color || '#ff6a2b'; x.fillRect(0, 0, W, H);
+    if (r.mode !== 'fill') { x.globalCompositeOperation = 'destination-in'; x.drawImage(src, 0, 0); }
+  }
+  const ox = out.getContext('2d');
+  if (out !== src) { ox.clearRect(0, 0, W, H); ox.drawImage(src, 0, 0); }
+  ox.save(); ox.globalAlpha = amt; ox.globalCompositeOperation = 'source-atop'; ox.drawImage(t, 0, 0); ox.restore();
+  return out;
+}
+function recoloredCanvas(L) {
+  const key = JSON.stringify(L.recolor), c = L._recolor;
+  if (c && c.src === L.canvas && c.key === key) return c.out;
+  const out = recolorInto(L.canvas, mkCanvas(L.canvas.width, L.canvas.height), L.recolor);
+  L._recolor = { src: L.canvas, key, out };
+  return out;
+}
 const hasFx = L => L.fx.shadow.on || L.fx.stroke.on || L.fx.glow.on || !!(L.fx.blur && L.fx.blur.on) || !!(L.fx.grain && L.fx.grain.on);
 /* older layers saved before blur/grain effects existed */
 function ensureFx(L) { if (!L.fx.blur) L.fx.blur = { on: false, amount: 8 }; if (!L.fx.grain) L.fx.grain = { on: false, amount: 30, size: 1.5 }; }
@@ -313,6 +357,7 @@ function layerImage(L, slot, W, H, withFx = true) {
     x.globalCompositeOperation = 'source-over';
   }
   x.setTransform(1, 0, 0, 1, 0, 0);
+  if (L.type !== 'raster' && L.recolor && L.recolor.on) recolorInto(c, c, L.recolor);
   if (!withFx || !hasFx(L)) return c;
   let base = c;
   const fx = L.fx;
@@ -443,7 +488,7 @@ function hexToRgb(hex) {
 const rgbToHex = (r, g, b) => '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
 
 /* ---------- history (copy-on-write canvases) ---------- */
-const PLAIN_SKIP = new Set(['canvas', 'mask', '_stroke', '_strokeAlpha', '_strokeOp', '_orig']);
+const PLAIN_SKIP = new Set(['canvas', 'mask', '_stroke', '_strokeAlpha', '_strokeOp', '_orig', '_recolor']);
 function snapLayer(L) {
   const o = {};
   for (const k in L) if (!PLAIN_SKIP.has(k)) o[k] = L[k];
@@ -476,6 +521,7 @@ function pushHistory(key) {
 }
 function undo() {
   if (typeof Tools !== 'undefined' && Tools.cs) { Tools.cropCancel(); return; }
+  if (typeof Tools !== 'undefined' && Tools.ps) { Tools.perspCancel(); return; }
   if (!S.history.length) return;
   S.future.push(snapshot());
   restore(S.history.pop());
@@ -822,7 +868,7 @@ async function serializeDoc() {
   for (const L of S.doc.layers) {
     const o = snapLayer(L);
     delete o.canvas; delete o.mask; delete o._matte; delete o._hints; delete o._aiMatte; delete o._baseMatte; delete o._origCanvas;
-    delete o.cropSrc; delete o.cropSrcMask; delete o._cropHide;
+    delete o.cropSrc; delete o.cropSrcMask; delete o._cropHide; delete o._recolor;
     if (L.cropSrc && typeof cropKeepOk === 'function' && cropKeepOk(L)) { o.cropSrc = L.cropSrc.toDataURL('image/png'); if (L.cropSrcMask) o.cropSrcMask = L.cropSrcMask.toDataURL('image/png'); }
     else delete o.cropT;
     if (L.canvas) o.canvas = L.canvas.toDataURL('image/png');

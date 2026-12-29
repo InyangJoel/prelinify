@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '21 (29 Dec 2026)';
+const APP_VERSION = '22 (29 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -28,6 +28,8 @@ UI.openSheet = (title, render, kind) => {
   $('sheetTitle').textContent = title;
   $('sheetBody').scrollTop = 0;
   render($('sheetBody'));
+  const el = String(kind || '').startsWith('el:');
+  $('sheet').classList.toggle('el', el); $('scrim').classList.toggle('clear', el);
   $('sheet').classList.add('open'); $('scrim').classList.add('on'); document.body.classList.add('panel');
 };
 UI.closeSheet = () => {
@@ -116,6 +118,7 @@ UI.renderTools = () => {
 };
 UI.setTool = id => {
   if (Tools.cs && id !== 'crop') Tools.cropDone();
+  if (Tools.ps && id !== 'crop') Tools.perspDone();
   if (S.tool === 'crop' && id !== 'crop') Tools.crop = null;
   if (id !== 'brush' && Tools.cutoutRefine) { Tools.cutoutRefine = null; Tools.hintMode = null; S.editMask = false; $('maskTag').style.display = 'none'; }
   S.tool = id;
@@ -158,6 +161,8 @@ UI.renderOpts = () => {
     h += seg('select.op', [['new', 'New'], ['add', 'Add'], ['sub', 'Subtract'], ['int', 'Intersect']], O.select.op);
     if (O.select.shape === 'wand') h += optSlider('fill.tol', 'Tolerance', 0, 128, 1, O.fill.tol);
     h += `<button class="pill" data-act="selAll">All</button><button class="pill" data-act="desel">Deselect</button><button class="pill" data-act="inv">Invert</button><button class="pill" data-act="feather">Feather…</button><button class="pill" data-act="copyL">Layer via copy</button><button class="pill" data-act="delSel">Delete pixels</button>`;
+  } else if (Tools.ps) {
+    h = `<span class="tname">Perspective</span><span style="color:var(--mute);font-size:13px;white-space:nowrap">Drag the corners · Enter to apply</span>`;
   } else if (t === 'crop' && Tools.cs) {
     h += seg('crop.target', [['layer', 'Photo'], ['canvas', 'Whole design']], 'layer') + ``;
   } else if (t === 'crop') {
@@ -1561,12 +1566,150 @@ function layerAction(a, only) {
     case 'cut': Cutout.run(L); break;
     case 'crop': S.opt.crop.target = 'layer'; S.opt.crop.userSet = true; UI.setTool('crop'); break;
     case 'fx': UI.openFx(L); break;
+    case 'recolor': UI.openRecolor(L); break;
+    case 'persp': Tools.perspStart(L); break;
     case 'adj': Adjust.openList(); break;
     case 'color': if (L && (L.type === 'text' || L.type === 'shape') && !L.locked) UI.pickLayerFill(L, () => { fgFromLayer(L); UI.renderOpts(); }); else optAction('pickColor'); break;
     case 'layers': UI.openLayers(); break;
   }
   markDirty(true);
 }
+
+/* ---------- Perspective bar ---------- */
+UI.perspBar = show => {
+  let bar = $('cropBar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'cropBar'; $('stage').appendChild(bar); }
+  document.body.classList.toggle('cropping', !!show);
+  if (!show) { bar.hidden = true; return; }
+  const ps = Tools.ps; if (!ps) return;
+  bar.hidden = false;
+  bar.innerHTML = `<div class="crTop"><button class="crX" id="psCancel" aria-label="Cancel"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button><b>Perspective</b><button class="crReset" id="psReset">Reset</button><button class="crDone" id="psDone"><svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>Done</button></div>
+    <div class="crRatios"><button data-pm="persp" class="${ps.mode === 'persp' ? 'on' : ''}"><svg viewBox="0 0 24 24"><path d="M8 5h8l4 14H4z"/></svg><span>Perspective</span></button><button data-pm="free" class="${ps.mode === 'free' ? 'on' : ''}"><svg viewBox="0 0 24 24"><path d="M5 4l15 3-3 13-13-4z"/></svg><span>Free distort</span></button></div>
+    <p class="hint" style="margin:0;font-size:12.5px">${ps.mode === 'persp' ? 'Drag a corner sideways or up/down: the matching corner moves the opposite way, like tilting a sign.' : 'Drag any corner anywhere, for example to fit a photo onto a screen or a box.'} Drag the middle to move it.</p>`;
+  $('psCancel').onclick = () => Tools.perspCancel(); $('psDone').onclick = () => Tools.perspDone(); $('psReset').onclick = () => Tools.perspReset();
+  bar.querySelectorAll('[data-pm]').forEach(b => b.onclick = () => Tools.perspMode(b.dataset.pm));
+};
+
+/* ---------- Element toolbar (Canva style): options for the selected element ---------- */
+const EL_ICONS = {
+  color: '', border: '<rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2.5"/>', corners: '<path d="M4 20V11a7 7 0 0 1 7-7h9"/>',
+  alpha: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>', shape: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><circle cx="17" cy="17" r="4"/><path d="m17 3 4 7h-8z"/>',
+  fx: '<path d="M12 3v3M12 18v3M3 12h3M18 12h3M6 6l2 2M16 16l2 2M6 18l2-2M16 8l2-2"/><circle cx="12" cy="12" r="3"/>', flip: '<path d="M12 3v18M8 7l-5 5 5 5M16 7l5 5-5 5"/>',
+  pos: '<rect x="4" y="9" width="10" height="11" rx="1.5"/><path d="M9 9V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-5"/>', edit: '<path d="M4 7h10M4 12h16M4 17h7"/><circle cx="17" cy="7" r="2"/><circle cx="14" cy="17" r="2"/>',
+  recolor: '<path d="M12 3c3.5 4.2 6 7.4 6 10.5a6 6 0 0 1-12 0C6 10.4 8.5 7.2 12 3Z"/><path d="M9 14a3 3 0 0 0 3 3"/>', crop: '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>',
+  cut: '<path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="4"/>', persp: '<path d="M7 5h10l4 14H3z"/><path d="M12 5v14M5 12h14" opacity=".5"/>',
+  text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>', font: '<path d="M4 20 10 4h1l6 16M6.5 14h8"/>', size: '<path d="M3 7V5h10v2M8 5v14M14 12h7M17.5 12v7"/>'
+};
+function elItems(L) {
+  const it = [];
+  if (L.type === 'shape') {
+    it.push(['color', 'Color'], ['border', 'Border']);
+    if (CORNER_KINDS.includes(L.kind)) it.push(['corners', 'Corners']);
+    it.push(['alpha', 'Transparency'], ['shape', 'Shape'], ['fx', 'Effects'], ['persp', 'Perspective'], ['flip', 'Flip'], ['pos', 'Position']);
+  } else if (L.type === 'text') {
+    it.push(['text', 'Edit'], ['font', 'Font'], ['color', 'Color'], ['alpha', 'Transparency'], ['fx', 'Effects'], ['persp', 'Perspective'], ['flip', 'Flip'], ['pos', 'Position']);
+  } else {
+    it.push(['edit', 'Edit'], ['recolor', 'Color'], ['crop', 'Crop'], ['cut', 'Remove BG'], ['persp', 'Perspective'], ['alpha', 'Transparency'], ['fx', 'Effects'], ['flip', 'Flip'], ['pos', 'Position']);
+  }
+  return it;
+}
+UI.placeElBar = () => {
+  let bar = $('elBar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'elBar'; $('stage').appendChild(bar); }
+  const L = curLayer(), d = Tools.drag;
+  const show = S.doc && L && L.visible && !L.locked && S.tool === 'move' && selLayers().length === 1 && !Tools.cs && !Tools.ps && !Tools.cutoutRefine && !(d && /^(move|scale|sx|sy|rot|pan)/.test(d.kind)) && !gesture;
+  document.body.classList.toggle('elbar', !!show);
+  if (!show) { bar.hidden = true; bar._key = ''; return; }
+  const key = [L.id, L.type, L.kind, layerFillCss(L), L.recolor && L.recolor.on].join('|');
+  bar.hidden = false;
+  if (bar._key === key) return;
+  bar._key = key;
+  bar.innerHTML = elItems(L).map(([k, l]) => `<button data-el="${k}">${k === 'color' ? `<i class="elSw" style="background:${layerFillCss(L)}"></i>` : `<svg viewBox="0 0 24 24">${EL_ICONS[k]}</svg>`}<span>${l}</span></button>`).join('');
+  bar.querySelectorAll('[data-el]').forEach(b => b.onclick = () => elAction(b.dataset.el));
+};
+function elAction(k) {
+  const L = curLayer(); if (!L) return;
+  switch (k) {
+    case 'color': UI.pickLayerFill(L, () => { fgFromLayer(L); UI.renderOpts(); }); break;
+    case 'border': UI.openBorder(L); break;
+    case 'corners': UI.openCorners(L); break;
+    case 'alpha': UI.openAlpha(L); break;
+    case 'shape': UI.openShapeKind(L); break;
+    case 'fx': UI.openFx(L); break;
+    case 'flip': UI.openSheet('Flip', b => { b.innerHTML = `<div class="btns"><button class="btn" id="flH">Flip horizontal</button><button class="btn" id="flV">Flip vertical</button></div>`; $('flH').onclick = () => { pushHistory(); L.sx *= -1; markDirty(); }; $('flV').onclick = () => { pushHistory(); L.sy *= -1; markDirty(); }; }, 'el:flip'); break;
+    case 'pos': UI.openPosition(L); break;
+    case 'edit': Adjust.openList(); break;
+    case 'recolor': UI.openRecolor(L); break;
+    case 'crop': Tools.cropStart(L); break;
+    case 'cut': Cutout.run(L); break;
+    case 'persp': Tools.perspStart(L); break;
+    case 'text': UI.openText(L); break;
+    case 'font': FontLib.open(L.font, f => { pushHistory('font' + L.id); L.font = f; S.opt.text.font = f; markDirty(); }); break;
+  }
+}
+UI.openBorder = L => UI.openSheet('Border', b => {
+  const k = 'bd' + L.id, cur = !L.strokeW ? 'none' : L.dash || 'solid';
+  const st = [['none', 'None', ''], ['solid', 'Solid', ''], ['dash', 'Dashed', '6 4'], ['dot', 'Dotted', '0.1 5']];
+  b.innerHTML = `<div class="bdStyles">${st.map(([v, l, da]) => `<button data-bs="${v}" class="${cur === v ? 'on' : ''}" aria-label="${l}"><svg viewBox="0 0 40 24">${v === 'none' ? '<path d="M8 20 32 4" stroke="currentColor" stroke-width="2"/>' : `<path d="M4 12h32" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="${da}"/>`}</svg><span>${l}</span></button>`).join('')}</div>
+    ${slider('bdW', 'Weight', 0, 80, 1, L.strokeW || 0, 'px')}
+    ${colorRow('bdC', 'Color', L.stroke || '#111111')}`;
+  const sync = () => { b.querySelectorAll('[data-bs]').forEach(x => x.classList.toggle('on', x.dataset.bs === (!L.strokeW ? 'none' : L.dash || 'solid'))); $('bdW').value = L.strokeW || 0; $('bdW_o').textContent = (L.strokeW || 0) + 'px'; };
+  b.querySelectorAll('[data-bs]').forEach(x => x.onclick = () => {
+    pushHistory(); const v = x.dataset.bs;
+    if (v === 'none') L.strokeW = 0; else { L.dash = v; if (!L.strokeW) L.strokeW = Math.max(4, Math.round(Math.min(L.w, L.h) / 40)); }
+    markDirty(); sync();
+  });
+  bindRange('bdW', v => { pushHistory(k + 'w'); L.strokeW = v; markDirty(); sync(); }, 'px');
+  bindColor('bdC', () => L.stroke, c => { pushHistory(k + 'c'); L.stroke = c; if (!L.strokeW) { L.strokeW = Math.max(4, Math.round(Math.min(L.w, L.h) / 40)); sync(); } markDirty(); }, 'Border color');
+}, 'el:border');
+UI.openCorners = L => UI.openSheet('Corner rounding', b => {
+  const max = Math.round(Math.min(L.w, L.h) / 2), v = Math.round(shapeCorner(L));
+  b.innerHTML = slider('crR', 'Rounding', 0, max, 1, Math.min(v, max), 'px') + `<div class="btns">${[0, 0.08, 0.2, 0.5].map((f, i) => `<button class="btn sm" data-cf="${f}">${['Sharp', 'Soft', 'Round', 'Pill'][i]}</button>`).join('')}</div>`;
+  const set = r => { pushHistory('cr' + L.id); if (L.kind === 'round') L.radius = r; else L.corner = r; markDirty(); };
+  bindRange('crR', set, 'px');
+  b.querySelectorAll('[data-cf]').forEach(x => x.onclick = () => { const r = Math.round(max * 2 * +x.dataset.cf); set(r); $('crR').value = Math.min(r, max); $('crR_o').textContent = Math.min(r, max) + 'px'; });
+}, 'el:corners');
+UI.openAlpha = L => UI.openSheet('Transparency', b => {
+  b.innerHTML = slider('alA', 'Opacity', 0, 100, 1, Math.round((L.opacity ?? 1) * 100), '%');
+  bindRange('alA', v => { pushHistory('al' + L.id); L.opacity = v / 100; markDirty(); }, '%');
+}, 'el:alpha');
+UI.openShapeKind = L => UI.openSheet('Shape', b => {
+  const ic = k => { const c = mkCanvas(56, 56), x = c.getContext('2d'); x.fillStyle = x.strokeStyle = '#ff6a2b'; x.lineWidth = 6; x.lineCap = 'round'; if (k === 'line') { x.beginPath(); x.moveTo(8, 28); x.lineTo(48, 28); x.stroke(); } else { x.beginPath(); shapePath(x, k, 6, 6, 44, 44, { kind: k, radius: 10, points: 6, inner: 0.45 }); x.fill(); } return c.toDataURL(); };
+  b.innerHTML = `<div class="shapegrid">${ADD_SHAPES.filter(([k]) => k !== 'line').map(([k, l]) => `<button data-s="${k}" class="${L.kind === k ? 'on' : ''}"><img src="${ic(k)}" alt=""><span>${l}</span></button>`).join('')}</div>`;
+  b.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { pushHistory(); L.kind = x.dataset.s; if (L.kind === 'polygon' && L.points < 5) L.points = 6; markDirty(); UI.openShapeKind(L); });
+}, 'el:shape');
+function alignLayer(L, a) {
+  const cs = layerCorners(L), xs = cs.map(p => p.x), ys = cs.map(p => p.y);
+  const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
+  if (a === 'left') L.x += -minx; if (a === 'right') L.x += S.doc.w - maxx; if (a === 'hcenter') L.x = S.doc.w / 2;
+  if (a === 'top') L.y += -miny; if (a === 'bottom') L.y += S.doc.h - maxy; if (a === 'vcenter') L.y = S.doc.h / 2;
+}
+UI.openPosition = L => UI.openSheet('Position', b => {
+  b.innerHTML = `<div class="sec">Arrange</div><div class="btns"><button class="btn sm" data-ar="fwd">Forward</button><button class="btn sm" data-ar="back">Backward</button><button class="btn sm" data-ar="front">To front</button><button class="btn sm" data-ar="bottom">To back</button></div>
+    <div class="sec">Align to page</div><div class="btns">${[['left', 'Left'], ['hcenter', 'Center'], ['right', 'Right'], ['top', 'Top'], ['vcenter', 'Middle'], ['bottom', 'Bottom']].map(([a, l]) => `<button class="btn sm" data-al="${a}">${l}</button>`).join('')}</div>
+    <div class="btns" style="margin-top:8px"><button class="btn sm" id="poMore">Exact size, position & rotation…</button></div>`;
+  b.querySelectorAll('[data-ar]').forEach(x => x.onclick = () => layerAction(x.dataset.ar));
+  b.querySelectorAll('[data-al]').forEach(x => x.onclick = () => { pushHistory(); alignLayer(L, x.dataset.al); markDirty(); });
+  $('poMore').onclick = () => UI.openProps();
+}, 'el:pos');
+/* ---------- change a photo's color ---------- */
+const RECOLOR_SW = ['#ff6a2b', '#e63946', '#f4a261', '#e9c46a', '#2a9d8f', '#1d3557', '#457b9d', '#6a4c93', '#ff4d8d', '#111111', '#ffffff', '#7a5a12'];
+UI.openRecolor = L => UI.openSheet('Photo color', b => {
+  const r = L.recolor || { on: false, mode: 'tint', color: '#ff6a2b', color2: '#14213d', amount: 1 };
+  const mode = r.on ? r.mode : 'off';
+  b.innerHTML = `<div class="chips" id="rcM">${[['off', 'Original'], ['tint', 'Tint'], ['fill', 'Solid color'], ['duotone', 'Duotone']].map(([v, l]) => `<button data-m="${v}" class="${mode === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <p class="hint" id="rcH" style="margin:6px 0 8px">${{ off: 'Pick a style to color the whole photo.', tint: 'Tint keeps the light and shade of the photo, in one color.', fill: 'Solid color turns the whole photo (or cut-out) into one flat color, like a silhouette. Great for logos.', duotone: 'Duotone: dark parts take the shadow color, light parts the highlight color.' }[mode]}</p>
+    <div class="rcSw">${RECOLOR_SW.map(c => `<button data-c="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')}</div>
+    ${colorRow('rcC', r.mode === 'duotone' ? 'Highlights' : 'Color', r.color)}
+    ${r.mode === 'duotone' ? colorRow('rcC2', 'Shadows', r.color2) : ''}
+    ${slider('rcA', 'Strength', 0, 100, 1, Math.round((r.amount ?? 1) * 100), '%')}`;
+  const set = (patch, key) => { pushHistory(key || 'rc' + L.id); L.recolor = { ...r, ...(L.recolor || {}), ...patch }; markDirty(); };
+  b.querySelectorAll('#rcM [data-m]').forEach(x => x.onclick = () => { const m = x.dataset.m; if (m === 'off') set({ on: false }, 'rcm'); else set({ on: true, mode: m }, 'rcm'); UI.openRecolor(L); });
+  b.querySelectorAll('.rcSw [data-c]').forEach(x => x.onclick = () => { set({ on: true, mode: (L.recolor && L.recolor.on && L.recolor.mode) || 'tint', color: x.dataset.c }); UI.openRecolor(L); });
+  bindColor('rcC', () => (L.recolor || r).color, c => set({ on: true, mode: (L.recolor && L.recolor.on && L.recolor.mode) || 'tint', color: c }), 'Photo color');
+  if ($('rcC2')) bindColor('rcC2', () => (L.recolor || r).color2, c => set({ color2: c }), 'Shadow color');
+  bindRange('rcA', v => set({ on: true, mode: (L.recolor && L.recolor.on && L.recolor.mode) || 'tint', amount: v / 100 }), '%');
+}, 'el:recolor');
 
 /* ---------- crop panel (Canva style) ---------- */
 UI.cropBar = (show, slidersOnly) => {
@@ -1599,6 +1742,7 @@ function ratioIcon(v) {
   return `<svg viewBox="0 0 24 24"><rect x="${12 - w / 2}" y="${12 - h / 2}" width="${w}" height="${h}" rx="2"/></svg>`;
 }
 UI.placeCtxBar = () => {
+  UI.placeElBar();
   const L = curLayer(), d = Tools.drag;
   const busy = d && /^(move|scale|sx|sy|rot|pan|marquee|lasso|shape|grad|hint|crop)/.test(d.kind);
   const show = S.doc && L && L.visible && S.tool === 'move' && !busy && !(typeof stroke !== 'undefined' && stroke) && !gesture;
@@ -1647,7 +1791,8 @@ UI.openCtxMenu = (x, y, fromBar) => {
     h += it('flipH', 'Flip horizontal') + it('flipV', 'Flip vertical') + it('center', 'Center on page') + it('lock', L.locked ? 'Unlock' : 'Lock') + '<hr>';
     if (L.type === 'text') h += it('text', 'Edit text & font') + it('color', 'Text color');
     if (L.type === 'shape') h += it('color', 'Fill color');
-    if (L.type === 'raster') h += it('cut', 'Remove background') + it('crop', 'Crop photo') + it('adj', 'Adjust, blur & grain');
+    if (L.type === 'raster') h += it('cut', 'Remove background') + it('crop', 'Crop photo') + it('recolor', 'Change photo color') + it('adj', 'Adjust, blur & grain');
+    h += it('persp', 'Perspective / distort');
     h += it('fx', 'Effects: shadow, outline, blur, grain') + it('layers', 'Show in Layers');
   } else h += it('paste', 'Paste', 'Ctrl+V');
   ctxMenu.innerHTML = h;

@@ -109,6 +109,23 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 #cropBar .crRow{display:grid;grid-template-columns:84px 1fr 48px;align-items:center;gap:8px;font-size:13px;color:var(--mute)}#cropBar .crRow b{color:var(--ink);text-align:right;font-size:13px}
 #cropBar .crRow input{width:100%;accent-color:var(--acc)}
 body.cropping #zoomCtl,body.cropping #ctxBar{display:none!important}
+#cropBar[hidden],#elBar[hidden]{display:none!important}
+#elBar{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);max-width:calc(100% - 20px);z-index:5;display:flex;gap:2px;padding:5px;overflow-x:auto;scrollbar-width:none;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shade)}
+#elBar::-webkit-scrollbar{display:none}
+#elBar button{flex:none;min-width:62px;height:54px;display:grid;justify-items:center;align-content:center;gap:3px;border-radius:13px;color:var(--ink);font-size:11px;font-weight:600;padding:0 4px}
+#elBar button:hover{background:var(--panel2)}
+#elBar svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#elBar .elSw{width:22px;height:22px;border-radius:50%;box-shadow:inset 0 0 0 1.5px rgba(0,0,0,.15)}
+body.elbar #zoomCtl{bottom:76px}
+#scrim.clear{background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none}
+.sheet.el{max-height:48vh}
+.bdStyles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:6px}
+.bdStyles button{display:grid;justify-items:center;gap:4px;padding:10px 4px;border-radius:14px;background:var(--panel2);color:var(--ink);font-size:12px;font-weight:600;border:1.5px solid transparent}
+.bdStyles button.on,.shapegrid button.on{border-color:var(--acc);background:var(--accSoft);color:var(--acc)}
+.bdStyles svg{width:40px;height:24px}
+.shapegrid button{border:1.5px solid transparent}
+.rcSw{display:grid;grid-template-columns:repeat(auto-fill,minmax(34px,1fr));gap:8px;margin:4px 0 8px}
+.rcSw button{aspect-ratio:1;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(0,0,0,.14)}
 #ctxBar{position:absolute;z-index:4;display:flex;gap:2px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shade);transform:translateX(-50%)}
 #ctxBar[hidden],#ctxMenu[hidden]{display:none}
 #ctxBar button{width:40px;height:40px;display:grid;place-items:center;border-radius:12px;color:var(--ink)}
