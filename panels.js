@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '24 (30 Dec 2026)';
+const APP_VERSION = '25 (30 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -1727,11 +1727,13 @@ UI.placeElBar = () => {
   const show = S.doc && L && L.visible && !L.locked && S.tool === 'move' && selLayers().length === 1 && !Tools.cs && !Tools.ps && !Tools.cutoutRefine && !(d && /^(move|scale|sx|sy|rot|pan)/.test(d.kind)) && !gesture;
   document.body.classList.toggle('elbar', !!show);
   if (!show) { bar.hidden = true; bar._key = ''; return; }
-  const key = [L.id, L.type, L.kind, layerFillCss(L), L.recolor && L.recolor.on].join('|');
+  const key = [L.id, L.type, L.kind, layerFillCss(L), L.recolor && L.recolor.on, isPageBg(L)].join('|');
   bar.hidden = false;
   if (bar._key === key) return;
   bar._key = key;
-  bar.innerHTML = elItems(L).map(([k, l]) => `<button data-el="${k}">${k === 'color' ? `<i class="elSw" style="background:${layerFillCss(L)}"></i>` : `<svg viewBox="0 0 24 24">${EL_ICONS[k]}</svg>`}<span>${l}</span></button>`).join('');
+  const bg = isPageBg(L);
+  bar.innerHTML = `<div class="elScroll">${elItems(L).map(([k, l]) => `<button data-el="${k}">${k === 'color' ? `<i class="elSw" style="background:${layerFillCss(L)}"></i>` : `<svg viewBox="0 0 24 24">${EL_ICONS[k]}</svg>`}<span>${l}</span></button>`).join('')}${bg ? `<button data-el="bgfree"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></svg><span>Unlock</span></button>` : ''}</div>
+    <div class="elFixed"><button data-el="dup" aria-label="Duplicate"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg><span>Copy</span></button><button data-el="del" class="dan" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></svg><span>Delete</span></button></div>`;
   bar.querySelectorAll('[data-el]').forEach(b => b.onclick = () => elAction(b.dataset.el));
 };
 function elAction(k) {
@@ -1751,6 +1753,9 @@ function elAction(k) {
     case 'cut': Cutout.run(L); break;
     case 'persp': Tools.perspStart(L); break;
     case 'fade': UI.setTool('fade'); break;
+    case 'del': layerAction('del'); break;
+    case 'dup': layerAction('dup'); break;
+    case 'bgfree': pushHistory(); L.bgFree = true; markDirty(); UI.refreshAll(); toast('Background unlocked: you can now move and resize it'); break;
     case 'text': UI.openText(L); break;
     case 'font': FontLib.open(L.font, f => { pushHistory('font' + L.id); L.font = f; S.opt.text.font = f; markDirty(); }); break;
   }

@@ -126,8 +126,10 @@ body.cropping #pageBar{display:none}
 .pgRow{display:flex;align-items:center;gap:2px}.pgRow b{flex:1;font-size:13px;padding-left:4px}
 .pgRow button{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:var(--ink);background:var(--panel2)}.pgRow button:disabled{opacity:.3}
 .pgRow svg{width:16px;height:16px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
-#elBar{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);max-width:calc(100% - 20px);z-index:5;display:flex;gap:2px;padding:5px;overflow-x:auto;scrollbar-width:none;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shade)}
-#elBar::-webkit-scrollbar{display:none}
+#elBar{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);max-width:calc(100% - 20px);z-index:5;display:flex;gap:2px;padding:5px;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shade)}
+#elBar .elScroll{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;min-width:0}#elBar .elScroll::-webkit-scrollbar{display:none}
+#elBar .elFixed{display:flex;gap:2px;flex:none;padding-left:4px;margin-left:2px;border-left:1px solid var(--line)}
+#elBar button.dan{color:#d93025}
 #elBar button{flex:none;min-width:62px;height:54px;display:grid;justify-items:center;align-content:center;gap:3px;border-radius:13px;color:var(--ink);font-size:11px;font-weight:600;padding:0 4px}
 #elBar button:hover{background:var(--panel2)}
 #elBar svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}

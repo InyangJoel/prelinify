@@ -319,8 +319,21 @@ function hitHandle(sp) {
   if (S.tool !== 'move') return null;
   const L = curLayer(); if (!L || L.locked) return null;
   const hs = handles(L);
-  for (const h of hs) if (Math.hypot(h.x - sp.x, h.y - sp.y) < 22) return h;
-  return null;
+  let best = null, bd = 22;
+  for (const h of hs) { const d = Math.hypot(h.x - sp.x, h.y - sp.y); if (d < bd) { bd = d; best = h; } }
+  if (best && best.k !== 'rot' && selLayers().length === 1) {
+    // a touch well inside the element moves it, even if a handle is close
+    const q = layerCorners(L).map(p => toScreen(p.x, p.y)), mx = (q[0].x + q[2].x) / 2, my = (q[0].y + q[2].y) / 2;
+    const shrunk = q.map(p => ({ x: mx + (p.x - mx) * 0.7, y: my + (p.y - my) * 0.7 }));
+    if (pointInQuad(sp, shrunk)) return null;
+  }
+  return best;
+}
+/* the page background (bottom layer filling the page) is locked for moving, like Photoshop's Background layer */
+function isPageBg(L) {
+  if (!L || !S.doc || L.bgFree || S.doc.layers[0] !== L || L.type !== 'raster') return false;
+  const b = selBox([L]);
+  return b.x0 <= 1 && b.y0 <= 1 && b.x1 >= S.doc.w - 1 && b.y1 >= S.doc.h - 1;
 }
 /* ---------- groups & multi-select ---------- */
 Tools.multi = new Set();      // extra elements picked with Shift+click / "Select multiple"
@@ -343,17 +356,23 @@ function handles(L) {
     const top = { x: (c[0].x + c[1].x) / 2, y: c[0].y };
     return [{ k: 'gscale', x: c[2].x, y: c[2].y }, { k: 'gscale', x: c[0].x, y: c[0].y }, { k: 'gscale', x: c[1].x, y: c[1].y }, { k: 'gscale', x: c[3].x, y: c[3].y }, { k: 'grot', x: top.x, y: top.y - 34, top }];
   }
-  const c = layerCorners(L).map(p => toScreen(p.x, p.y));
+  if (isPageBg(L)) return [];
+  let c = layerCorners(L).map(p => toScreen(p.x, p.y));
+  const sw = Math.hypot(c[1].x - c[0].x, c[1].y - c[0].y), sh = Math.hypot(c[3].x - c[0].x, c[3].y - c[0].y), small = Math.min(sw, sh) < 72;
+  if (small) { // move the corner dots outside so the inside of a tiny element is free for moving
+    const mx = (c[0].x + c[2].x) / 2, my = (c[0].y + c[2].y) / 2;
+    c = c.map(p => { const dx = p.x - mx, dy = p.y - my, n = Math.hypot(dx, dy) || 1; return { x: p.x + dx / n * 16, y: p.y + dy / n * 16 }; });
+  }
   const topMid = { x: (c[0].x + c[1].x) / 2, y: (c[0].y + c[1].y) / 2 };
   const ang = Math.atan2(c[1].y - c[0].y, c[1].x - c[0].x) - Math.PI / 2;
   const rot = { x: topMid.x + Math.cos(ang) * 34, y: topMid.y + Math.sin(ang) * 34 };
-  return [
+  const hs = [
     { k: 'scale', i: 2, x: c[2].x, y: c[2].y }, { k: 'scale', i: 0, x: c[0].x, y: c[0].y },
-    { k: 'scale', i: 1, x: c[1].x, y: c[1].y }, { k: 'scale', i: 3, x: c[3].x, y: c[3].y },
-    { k: 'sx', x: (c[1].x + c[2].x) / 2, y: (c[1].y + c[2].y) / 2 },
-    { k: 'sy', x: (c[2].x + c[3].x) / 2, y: (c[2].y + c[3].y) / 2 },
-    { k: 'rot', x: rot.x, y: rot.y, top: topMid }
+    { k: 'scale', i: 1, x: c[1].x, y: c[1].y }, { k: 'scale', i: 3, x: c[3].x, y: c[3].y }
   ];
+  if (!small) hs.push({ k: 'sx', x: (c[1].x + c[2].x) / 2, y: (c[1].y + c[2].y) / 2 }, { k: 'sy', x: (c[2].x + c[3].x) / 2, y: (c[2].y + c[3].y) / 2 });
+  hs.push({ k: 'rot', x: rot.x, y: rot.y, top: topMid });
+  return hs;
 }
 
 function toolDown(sp, p, e) {
@@ -404,8 +423,9 @@ function toolDown(sp, p, e) {
       }
     }
     if (!L || L.locked) { if (L && L.locked) toast('Layer is locked'); D.drag = { kind: 'pan', sx: sp.x, sy: sp.y, px: S.view.px, py: S.view.py }; return; }
+    if (isPageBg(L) && !S.editMask) { panDrag(); return; }
     pushHistory();
-    D.drag = { kind: 'move', L, p0: p, x: L.x, y: L.y, maskMove: false };
+    D.drag = { kind: 'move', L, p0: p, sp0: sp, x: L.x, y: L.y, maskMove: false };
     return;
   }
   if (t === 'select') {
@@ -501,6 +521,11 @@ function toolMove(sp, p, e) {
   if (d.kind === 'hint') { const q = docToLocal(d.L, p.x, p.y); Cutout.paintHint(d.L, d.last, q); d.last = q; return; }
   if (d.kind === 'pan') { S.view.px = d.px + sp.x - d.sx; S.view.py = d.py + sp.y - d.sy; markDirty(true); return; }
   if (d.kind === 'pick') { pickColor(p); return; }
+  if ((d.kind === 'move' || d.kind === 'gmove') && !d.live) {
+    if (!d.sp0) d.sp0 = sp;
+    if (Math.hypot(sp.x - d.sp0.x, sp.y - d.sp0.y) < (e && e.pointerType === 'mouse' ? 2 : 6)) return;
+    d.live = true;
+  }
   if (d.kind === 'gmove') {
     let dx = p.x - d.p0.x, dy = p.y - d.p0.y;
     if (!d.box0) { for (const o of d.orig) { o.l.x = o.x; o.l.y = o.y; } d.box0 = selBox(d.orig.map(o => o.l)); }
@@ -620,7 +645,7 @@ function cancelTool() {
     if (S.history.length) { restore(S.history.pop()); }
   }
   const d = Tools.drag;
-  if (d && /^(move|scale|rot|gmove|gscale|grot)$/.test(d.kind)) { if (S.history.length) restore(S.history.pop()); }
+  if (d && /^(move|scale|rot|sx|sy|gmove|gscale|grot)$/.test(d.kind)) { if (S.history.length) restore(S.history.pop()); UI.updateUndo && UI.updateUndo(); }
   Tools.drag = null; Tools.lassoPts = null;
   markDirty();
 }
