@@ -10,6 +10,8 @@ const ICONS = {
   eraser: '<path d="m7 21-4-4L14 6l6 6-9 9H7Z"/><path d="M21 21H7"/><path d="m9 11 6 6"/>',
   clone: '<circle cx="12" cy="7" r="3.5"/><path d="M9 11h6l1 4H8l1-4Z"/><path d="M6 15h12v3H6z"/><path d="M8 21h8"/>',
   dodge: '<circle cx="9" cy="9" r="5"/><path d="m13 13 7 7"/>',
+  fade: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 4v16M12 4v16M16 4v16" stroke-dasharray="2 2"/>',
+  blend: '<circle cx="6" cy="16" r="3"/><circle cx="18" cy="8" r="3"/><circle cx="10" cy="13.3" r="2" opacity=".6"/><circle cx="14" cy="10.7" r="2" opacity=".6"/>',
   blurtool: '<path d="M12 3c3.5 4.2 6 7.4 6 10.5a6 6 0 0 1-12 0C6 10.4 8.5 7.2 12 3Z"/>',
   fill: '<path d="m4 12 7-7 8 8-7 7a2 2 0 0 1-3 0l-5-5a2 2 0 0 1 0-3Z"/><path d="M4 12h15"/><path d="M20 16s2 2.5 2 4a2 2 0 0 1-4 0c0-1.5 2-4 2-4Z"/>',
   grad: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18" opacity=".5"/><path d="M9 3v18M15 3v18" opacity=".3"/>',
@@ -28,6 +30,8 @@ const TOOL_LIST = [
   ['dodge', 'Dodge', 'O', 'Dodge/Burn (O): brush to lighten or darken parts of a photo.'],
   ['blurtool', 'Blur', 'R', 'Blur Tool (R): paint to blur part of a photo, like a background. Switch to Sharpen to crisp details up.'],
   ['fill', 'Fill', 'G', 'Paint Bucket (G): tap to fill an area of similar color.'],
+  ['fade', 'Fade', 'F', 'Fade / Transparency (F): drag across an element. Where you start stays solid, where you stop becomes transparent.'],
+  ['blend', 'Blend', 'W', 'Blend (W), like CorelDRAW: drag from one element to another to fill the space between them with in-between steps.'],
   ['grad', 'Gradient', 'G', 'Gradient Tool (G): drag across the layer to draw a gradient.'],
   ['text', 'Text', 'T', 'Type Tool (T): tap the canvas to add text. Tap existing text to edit it.'],
   ['shape', 'Shape', 'U', 'Shape Tools (U): drag to draw a shape layer.'],
@@ -411,6 +415,8 @@ function toolDown(sp, p, e) {
     return;
   }
   if (Tools.cs) { cropDown(sp); return; }
+  if (t === 'fade') { fadeDown(p, sp); return; }
+  if (t === 'blend') { blendDown(p); return; }
   if (Tools.ps) { psDown(sp); return; }
   if (t === 'crop') {
     if (S.opt.crop.target === 'layer' && !cropLayer()) {
@@ -488,6 +494,8 @@ function toolMove(sp, p, e) {
   const D = Tools, d = D.drag;
   if (stroke) { strokeTo(p, e); return; }
   if (Tools.cs) { cropMove(sp); return; }
+  if (d && d.kind === 'fade') { fadeMove(p); return; }
+  if (d && d.kind === 'blend') { d.p1 = p; d.over = hitLayer(p.x, p.y); markDirty(true); return; }
   if (Tools.ps) { psMove(sp); return; }
   if (!d) { if (S.tool === 'eyedrop') pickColor(p); return; }
   if (d.kind === 'hint') { const q = docToLocal(d.L, p.x, p.y); Cutout.paintHint(d.L, d.last, q); d.last = q; return; }
@@ -561,6 +569,8 @@ function toolUp(sp, p, e) {
   const D = Tools, d = D.drag;
   if (stroke) { endStroke(); return; }
   if (Tools.cs) { cropUp(); return; }
+  if (D.drag && D.drag.kind === 'fade') { fadeUp(); return; }
+  if (D.drag && D.drag.kind === 'blend') { blendUp(); return; }
   if (Tools.ps) { psUp(); return; }
   D.drag = null; D.guides = [];
   if (d && d.kind === 'pan') {
@@ -850,7 +860,7 @@ function applyCrop() {
   }
   if (rx === 0 && ry === 0 && W === S.doc.w && H === S.doc.h) { toast('Drag the corners to choose what to keep'); return; }
   pushHistory();
-  for (const X of S.doc.layers) { X.x -= rx; X.y -= ry; }
+  for (const X of allLayers()) { X.x -= rx; X.y -= ry; }
   S.doc.w = W; S.doc.h = H;
   setSelection(null, true);
   initCrop();
@@ -925,6 +935,8 @@ Tools.overlay = function (c) {
     if (!D.crop || D.crop.lid !== (cl ? cl.id : null)) { if (S.opt.crop.target === 'canvas' || cl) initCrop(); else D.crop = null; }
   }
   if (Tools.cs) { cropOverlay(c); return; }
+  if (S.tool === 'fade') fadeOverlay(c);
+  if (S.tool === 'blend') blendOverlay(c);
   if (Tools.ps) { psOverlay(c); return; }
   if (S.tool === 'crop' && D.crop && S.opt.crop.target === 'canvas') {
     const cr = D.crop, q = cropQuad(cr), bd = cropBounds(), full = cropQuad({ x: 0, y: 0, w: bd.w, h: bd.h });
@@ -984,6 +996,7 @@ document.addEventListener('keydown', e => {
   if (k === 'x') { [S.fg, S.bg] = [S.bg, S.fg]; UI.renderSwatches(); return; }
   if (k === 'd') { S.fg = '#000000'; S.bg = '#ffffff'; UI.renderSwatches(); return; }
   if (k === '[' || k === ']') { const o = S.opt[S.tool]; if (o && o.size) { o.size = clamp(Math.round(o.size * (k === ']' ? 1.2 : 1 / 1.2)), 1, 800); UI.renderOpts(); markDirty(true); } return; }
+  if (k === 'pageup' || k === 'pagedown') { e.preventDefault(); gotoPage(S.doc.page + (k === 'pagedown' ? 1 : -1)); return; }
   if (k === 'enter' && Tools.cs) { Tools.cropDone(); return; }
   if (k === 'escape' && Tools.cs) { Tools.cropCancel(); return; }
   if (k === 'enter' && Tools.ps) { Tools.perspDone(); return; }
@@ -995,7 +1008,7 @@ document.addEventListener('keydown', e => {
     else Tools.deselectLayer();
     return;
   }
-  const map = { v: 'move', m: 'select', l: 'select', c: 'crop', b: 'brush', e: 'eraser', s: 'clone', o: 'dodge', r: 'blurtool', g: 'fill', t: 'text', u: 'shape', i: 'eyedrop', h: 'hand' };
+  const map = { v: 'move', m: 'select', l: 'select', c: 'crop', b: 'brush', e: 'eraser', s: 'clone', o: 'dodge', r: 'blurtool', g: 'fill', f: 'fade', w: 'blend', t: 'text', u: 'shape', i: 'eyedrop', h: 'hand' };
   if (map[k]) {
     if (k === 'g' && S.tool === 'fill') UI.setTool('grad');
     else { if (k === 'l') S.opt.select.shape = 'lasso'; if (k === 'm' && S.opt.select.shape === 'lasso') S.opt.select.shape = 'rect'; UI.setTool(map[k]); }
@@ -1481,4 +1494,138 @@ function drawGuides(c, gs) {
     c.lineDashOffset = 0; c.beginPath(); c.moveTo(Math.round(p.x) + 0.5, Math.round(p.y) + 0.5); c.lineTo(Math.round(q.x) + 0.5, Math.round(q.y) + 0.5); c.stroke();
   }
   c.restore();
+}
+
+
+/* =========================================================
+   Fade (CorelDRAW Transparency tool): drag across an element.
+   Start = solid, end = transparent. Drag the square handles to adjust.
+   ========================================================= */
+function toFrac(L, p) { const q = docToLocal(L, p.x, p.y), s = layerSize(L); return { x: q.x / s.w - 0.5, y: q.y / s.h - 0.5 }; }
+function fromFrac(L, x, y) { const s = layerSize(L), m = layerMatrix(L).transformPoint(new DOMPoint(x * s.w, y * s.h)); return { x: m.x, y: m.y }; }
+function fadeHandles(L) { const f = L.fade; return [fromFrac(L, f.x0, f.y0), fromFrac(L, f.x1, f.y1)].map(p => toScreen(p.x, p.y)); }
+function fadeDown(p, sp) {
+  const D = Tools; let L = curLayer();
+  if (L && L.fade && L.fade.on && !L.locked) {
+    const h = fadeHandles(L);
+    for (let i = 0; i < 2; i++) if (Math.hypot(sp.x - h[i].x, sp.y - h[i].y) < 26) { pushHistory(); D.drag = { kind: 'fade', L, which: i, p0: p }; return; }
+  }
+  const hit = hitLayer(p.x, p.y);
+  if (hit && hit !== L && !hit.locked && S.doc.layers.indexOf(hit) > 0) { S.doc.selId = hit.id; Tools.multi.clear(); L = hit; UI.refreshAll(); }
+  if (!L || L.locked) { toast('Tap an element first, then drag across it'); return; }
+  pushHistory();
+  const o = S.opt.fade, a = toFrac(L, p);
+  D.drag = { kind: 'fade', L, which: 'new', p0: p, start: a, prev: L.fade ? { ...L.fade } : null };
+}
+function fadeMove(p) {
+  const d = Tools.drag, L = d.L, o = S.opt.fade, q = toFrac(L, p);
+  if (d.which === 'new') {
+    if (Math.hypot(p.x - d.p0.x, p.y - d.p0.y) * S.view.zoom < 8) return;
+    L.fade = { on: true, type: o.type, x0: d.start.x, y0: d.start.y, x1: q.x, y1: q.y, a0: o.a0 / 100, a1: o.a1 / 100 };
+  } else { const f = { ...L.fade }; if (d.which === 0) { f.x0 = q.x; f.y0 = q.y; } else { f.x1 = q.x; f.y1 = q.y; } L.fade = f; }
+  markDirty();
+}
+function fadeUp() {
+  const d = Tools.drag; Tools.drag = null;
+  if (d.which === 'new' && !(d.L.fade && d.L.fade !== d.prev && d.L.fade.on && (!d.prev || d.L.fade.x1 !== d.prev.x1))) { S.history.pop(); UI.updateUndo(); }
+  UI.renderOpts(); markDirty(true);
+}
+function fadeOverlay(c) {
+  const L = curLayer(); if (!L || !L.fade || !L.fade.on) return;
+  const [a, b] = fadeHandles(L);
+  c.save(); c.strokeStyle = '#fff'; c.lineWidth = 3; c.shadowColor = 'rgba(0,0,0,.45)'; c.shadowBlur = 3;
+  c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); c.shadowBlur = 0;
+  c.setLineDash([5, 4]); c.strokeStyle = '#f2542d'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); c.setLineDash([]);
+  const sq = (p, fill) => { c.fillStyle = fill; c.strokeStyle = '#f2542d'; c.lineWidth = 2.5; c.beginPath(); c.rect(p.x - 9, p.y - 9, 18, 18); c.fill(); c.stroke(); };
+  sq(a, '#ffffff'); sq(b, '#222222');
+  c.restore();
+}
+
+/* =========================================================
+   Blend (CorelDRAW Blend tool): drag from element A to element B.
+   Makes in-between steps (position, size, turn, color, opacity),
+   grouped with A and B. Change steps / acceleration in the top bar.
+   ========================================================= */
+function blendDown(p) {
+  const hit = hitLayer(p.x, p.y);
+  if (!hit || S.doc.layers.indexOf(hit) === 0 || hit.bstep) { toast('Start the drag on an element (not the background)'); return; }
+  S.doc.selId = hit.id; Tools.multi.clear(); UI.refreshAll();
+  Tools.drag = { kind: 'blend', A: hit, p0: p, p1: p, over: hit };
+}
+function blendUp() {
+  const d = Tools.drag; Tools.drag = null;
+  const B = d.over;
+  if (!B || B === d.A || S.doc.layers.indexOf(B) === 0 || B.bstep) { if (Math.hypot(d.p1.x - d.p0.x, d.p1.y - d.p0.y) * S.view.zoom > 10) toast('Let go on a second element to blend them'); markDirty(true); UI.renderOpts(); return; }
+  makeBlend(d.A, B, S.opt.blend.steps, S.opt.blend.acc);
+}
+function blendOverlay(c) {
+  const d = Tools.drag;
+  if (d && d.kind === 'blend') {
+    const a = toScreen(d.A.x, d.A.y), b = toScreen(d.p1.x, d.p1.y);
+    c.save(); c.strokeStyle = '#f2542d'; c.lineWidth = 2; c.setLineDash([6, 5]); c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); c.setLineDash([]);
+    if (d.over && d.over !== d.A && !d.over.bstep && S.doc.layers.indexOf(d.over) > 0) { const q = layerCorners(d.over).map(p => toScreen(p.x, p.y)); c.lineWidth = 2.5; c.beginPath(); q.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); c.stroke(); }
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(a.x, a.y, 6, 0, 7); c.fill(); c.stroke();
+    c.restore();
+  }
+}
+const lerp = (a, b, t) => a + (b - a) * t;
+function lerpHex(a, b, t) { if (!a || !b || a[0] !== '#' || b[0] !== '#') return t < 0.5 ? a : b; const x = hexToRgb(a), y = hexToRgb(b); return rgbToHex(lerp(x.r, y.r, t), lerp(x.g, y.g, t), lerp(x.b, y.b, t)); }
+function dispSize(L) { const s = layerSize(L); return { w: s.w * Math.abs(L.sx), h: s.h * Math.abs(L.sy) }; }
+function blendStep(A, B, t) {
+  const same = A.type === B.type && (A.type !== 'shape' || A.kind === B.kind) && (A.type !== 'text' || A.text === B.text);
+  const base = same || t < 0.5 ? A : B, o = copyLayerNewId(base);
+  delete o.group; delete o.blendTo;
+  o.x = lerp(A.x, B.x, t); o.y = lerp(A.y, B.y, t);
+  let dr = ((B.rot - A.rot) % 360 + 540) % 360 - 180; o.rot = A.rot + dr * t;
+  o.opacity = lerp(A.opacity ?? 1, B.opacity ?? 1, t);
+  if (same && A.type === 'shape') {
+    o.w = lerp(A.w, B.w, t); o.h = lerp(A.h, B.h, t); o.sx = lerp(A.sx, B.sx, t); o.sy = lerp(A.sy, B.sy, t);
+    o.strokeW = lerp(A.strokeW || 0, B.strokeW || 0, t); o.corner = lerp(A.corner || 0, B.corner || 0, t); o.radius = lerp(A.radius || 0, B.radius || 0, t);
+  } else {
+    const a = dispSize(A), b = dispSize(B), bs = layerSize(base), w = lerp(a.w, b.w, t), h = lerp(a.h, b.h, t);
+    o.sx = Math.sign(base.sx || 1) * w / Math.max(1e-6, bs.w); o.sy = Math.sign(base.sy || 1) * h / Math.max(1e-6, bs.h);
+  }
+  const col = L => L.type === 'text' ? L.color : L.type === 'shape' ? L.fill : null;
+  if (col(A) && col(B) && !A.grad && !B.grad) { const c = lerpHex(col(A), col(B), t); if (o.type === 'text') o.color = c; else if (o.type === 'shape') o.fill = c; }
+  if (A.type === 'shape' && B.type === 'shape' && o.type === 'shape') o.stroke = lerpHex(A.stroke, B.stroke, t);
+  return o;
+}
+function blendParts(A) { return S.doc.layers.filter(l => l.bstep && l.bstep.a === A.id); }
+function makeBlend(A, B, n, acc, quiet) {
+  pushHistory('blend' + A.id + B.id);
+  n = clamp(Math.round(n), 1, 200);
+  // remove old steps between this pair
+  S.doc.layers = S.doc.layers.filter(l => !(l.bstep && l.bstep.a === A.id));
+  const ia = S.doc.layers.indexOf(A), ib = S.doc.layers.indexOf(B), lower = ia < ib ? A : B, upper = ia < ib ? B : A;
+  const k = acc / 100, ease = t => k >= 0 ? Math.pow(t, 1 + k * 2) : 1 - Math.pow(1 - t, 1 - k * 2);
+  const steps = [];
+  for (let i = 1; i <= n; i++) { const t = ease(i / (n + 1)), o = blendStep(A, B, t); o.name = `Blend step ${i}`; o.bstep = { a: A.id, b: B.id, i }; steps.push(o); }
+  if (lower !== A) steps.reverse();
+  const at = Math.max(ia, ib) - 1;
+  const rest = S.doc.layers.filter(l => l !== A && l !== B);
+  const g = 'G' + newId();
+  for (const l of [A, B, ...steps]) l.group = g;
+  rest.splice(Math.min(at, rest.length), 0, lower, ...steps, upper);
+  S.doc.layers = rest;
+  A.blendTo = { b: B.id, n, acc };
+  S.doc.selId = A.id; Tools.multi.clear();
+  markDirty();
+  if (quiet) { UI.layersDirty && UI.layersDirty(); return; }
+  UI.refreshAll();
+  toast(`Blended with ${n} step${n > 1 ? 's' : ''}. Move or recolor either end, then tap Rebuild.`, 3000);
+}
+/* the blend the current element belongs to: { A, B } */
+function currentBlend() {
+  const L = curLayer(); if (!L) return null;
+  const aId = L.blendTo ? L.id : L.bstep ? L.bstep.a : (S.doc.layers.find(l => l.blendTo && l.blendTo.b === L.id) || {}).id;
+  const A = S.doc.layers.find(l => l.id === aId); if (!A || !A.blendTo) return null;
+  const B = S.doc.layers.find(l => l.id === A.blendTo.b); if (!B) return null;
+  return { A, B };
+}
+function removeBlend(A) {
+  pushHistory();
+  const B = S.doc.layers.find(l => l.id === (A.blendTo || {}).b);
+  S.doc.layers = S.doc.layers.filter(l => !(l.bstep && l.bstep.a === A.id));
+  delete A.blendTo; delete A.group; if (B) delete B.group;
+  S.doc.selId = A.id; markDirty(); UI.refreshAll(); toast('Blend removed');
 }

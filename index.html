@@ -85,7 +85,9 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 #swLbl{position:absolute;left:0;right:0;bottom:1px;text-align:center;font-size:10px;font-weight:500;color:var(--mute);pointer-events:none}
 .cchip{width:30px;height:30px;border-radius:50%;border:3px solid var(--panel);box-shadow:0 0 0 1px var(--line);flex:none}
 /* floating action bar for the selected element (like Canva) */
-#addBtn{flex:none;position:sticky;left:0;top:0;z-index:2;width:58px;height:56px;margin-right:4px;display:grid;place-items:center;border-radius:16px;background:var(--accG);color:#fff;box-shadow:0 6px 16px rgba(255,91,31,.32)}
+#addBtn{flex:none;position:sticky;left:0;top:0;z-index:8;width:58px;height:56px;margin-right:4px;display:grid;place-items:center;border-radius:16px;background:var(--accG);color:#fff;box-shadow:0 0 0 6px var(--panel),0 6px 16px 6px rgba(255,91,31,.22)}
+#addBtn::before{content:'';position:absolute;inset:-8px -8px -16px -8px;background:var(--panel);z-index:-1;border-radius:20px}
+#addBtn::after{content:'';position:absolute;inset:0;border-radius:16px;background:var(--accG);z-index:-1}
 #addBtn svg{width:24px;height:24px;margin-top:-12px;stroke:#fff;stroke-width:2.6;fill:none}
 #addBtn span{position:absolute;bottom:5px;font-size:11px;font-weight:700}
 @media (min-width:900px){#addBtn{margin:0 0 4px 0}}
@@ -110,6 +112,20 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 #cropBar .crRow input{width:100%;accent-color:var(--acc)}
 body.cropping #zoomCtl,body.cropping #ctxBar{display:none!important}
 #cropBar[hidden],#elBar[hidden]{display:none!important}
+#pageBar{position:absolute;left:12px;top:12px;z-index:4;display:flex;align-items:center;gap:2px;padding:3px;background:var(--glass);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:999px;box-shadow:var(--shade)}
+#pageBar button{height:34px;min-width:34px;border-radius:999px;display:flex;align-items:center;justify-content:center;gap:6px;color:var(--ink);font-size:13px;font-weight:600}
+#pageBar button[hidden]{display:none}#pageBar button:disabled{opacity:.35}
+#pageBar #pgLbl{padding:0 10px}#pageBar #pgAdd{background:var(--accSoft);color:var(--acc)}
+#pageBar svg{width:18px;height:18px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+body.cropping #pageBar{display:none}
+.pgGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
+.pgCard{display:grid;gap:6px}
+.pgTh{width:100%;border-radius:12px;overflow:hidden;background:#fff;box-shadow:0 0 0 1px var(--line);display:block;padding:0}
+.pgCard.on .pgTh{box-shadow:0 0 0 3px var(--acc)}
+.pgImg{width:100%;height:100%;display:block;object-fit:contain}
+.pgRow{display:flex;align-items:center;gap:2px}.pgRow b{flex:1;font-size:13px;padding-left:4px}
+.pgRow button{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:var(--ink);background:var(--panel2)}.pgRow button:disabled{opacity:.3}
+.pgRow svg{width:16px;height:16px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round}
 #elBar{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);max-width:calc(100% - 20px);z-index:5;display:flex;gap:2px;padding:5px;overflow-x:auto;scrollbar-width:none;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shade)}
 #elBar::-webkit-scrollbar{display:none}
 #elBar button{flex:none;min-width:62px;height:54px;display:grid;justify-items:center;align-content:center;gap:3px;border-radius:13px;color:var(--ink);font-size:11px;font-weight:600;padding:0 4px}

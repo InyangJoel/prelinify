@@ -1,7 +1,7 @@
 /* Prelinify offline cache.
    App files: network first (always the newest version when online), saved copy when offline.
    Fonts and libraries from other sites: saved copy first (they never change). */
-const CACHE = 'prelinify-v23';
+const CACHE = 'prelinify-v24';
 const FILES = ['./', './index.html', './core.js', './fontlib.js', './tools.js', './panels.js', './cutout.js', './main.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './fonts/Outfit-Regular.ttf', './fonts/Outfit-Bold.ttf', './fonts/YoungSerif-Regular.ttf', './fonts/InstrumentSans-Regular.ttf', './fonts/InstrumentSans-Bold.ttf'];
 
 self.addEventListener('install', e => {

@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '23 (30 Dec 2026)';
+const APP_VERSION = '24 (30 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -149,7 +149,7 @@ UI.renderOpts = () => {
   let h = `<span class="tname">${name}</span>`;
   const L = curLayer();
   const lc = colorTarget(L) ? layerFillCss(L) : null;
-  if (t !== 'hand' && t !== 'crop' && t !== 'blurtool') h += `<label>${lc ? (L.type === 'shape' ? 'Shape fill' : L.type === 'text' ? 'Text color' : 'Layer color') : t === 'shape' ? 'Fill' : 'Color'}<button class="cchip" id="optChip" data-act="pickColor" style="background:${lc || (S.fgGrad ? gradCss(S.fgGrad) : S.fg)}" aria-label="Pick color"></button></label>`;
+  if (!['hand', 'crop', 'blurtool', 'fade', 'blend'].includes(t)) h += `<label>${lc ? (L.type === 'shape' ? 'Shape fill' : L.type === 'text' ? 'Text color' : 'Layer color') : t === 'shape' ? 'Fill' : 'Color'}<button class="cchip" id="optChip" data-act="pickColor" style="background:${lc || (S.fgGrad ? gradCss(S.fgGrad) : S.fg)}" aria-label="Pick color"></button></label>`;
   if (t === 'move') {
     h += `<button class="pill pri" data-act="addImg">+ Photo</button><button class="pill ${O.move.auto ? 'on' : ''}" data-act="auto">Auto-select</button><button class="pill ${O.move.snap !== false ? 'on' : ''}" data-act="snap" title="Snap to guides (hold Alt to move freely)">Guides</button>
       <button class="pill" data-act="props">Transform…</button>
@@ -161,6 +161,14 @@ UI.renderOpts = () => {
     h += seg('select.op', [['new', 'New'], ['add', 'Add'], ['sub', 'Subtract'], ['int', 'Intersect']], O.select.op);
     if (O.select.shape === 'wand') h += optSlider('fill.tol', 'Tolerance', 0, 128, 1, O.fill.tol);
     h += `<button class="pill" data-act="selAll">All</button><button class="pill" data-act="desel">Deselect</button><button class="pill" data-act="inv">Invert</button><button class="pill" data-act="feather">Feather…</button><button class="pill" data-act="copyL">Layer via copy</button><button class="pill" data-act="delSel">Delete pixels</button>`;
+  } else if (t === 'fade') {
+    const o = S.opt.fade, L = curLayer(), has = L && L.fade && L.fade.on;
+    h += seg('fade.type', [['linear', 'Linear'], ['radial', 'Radial']], has ? L.fade.type : o.type) + optSlider('fade.a0', 'Start', 0, 100, 1, has ? Math.round(L.fade.a0 * 100) : o.a0, '%') + optSlider('fade.a1', 'End', 0, 100, 1, has ? Math.round(L.fade.a1 * 100) : o.a1, '%')
+      + (has ? `<button class="pill" data-act="fadeFlip">Reverse</button><button class="pill" data-act="fadeOff">Remove fade</button>` : `<span style="color:var(--mute);font-size:13px;white-space:nowrap">Drag across an element</span>`);
+  } else if (t === 'blend') {
+    const o = S.opt.blend, cb = currentBlend();
+    h += optSlider('blend.steps', 'Steps', 1, 100, 1, cb ? cb.A.blendTo.n : o.steps) + optSlider('blend.acc', 'Acceleration', -100, 100, 1, cb ? cb.A.blendTo.acc : o.acc)
+      + (cb ? `<button class="pill pri" data-act="blendRe">Rebuild</button><button class="pill" data-act="blendOff">Remove blend</button>` : `<span style="color:var(--mute);font-size:13px;white-space:nowrap">Drag from one element to another</span>`);
   } else if (Tools.ps) {
     h = `<span class="tname">Perspective</span><span style="color:var(--mute);font-size:13px;white-space:nowrap">Drag the corners · Enter to apply</span>`;
   } else if (t === 'crop' && Tools.cs) {
@@ -202,7 +210,10 @@ UI.renderOpts = () => {
   o.querySelectorAll('input[type=range]').forEach(inp => {
     inp.oninput = () => {
       const [a, b] = inp.dataset.k.split('.'); const v = +inp.value;
-      S.opt[a][b] = v; inp.nextElementSibling.textContent = fmtNum(v) + (inp.dataset.k.endsWith('size') || inp.dataset.k.endsWith('strokeW') ? 'px' : '');
+      S.opt[a][b] = v; inp.nextElementSibling.textContent = fmtNum(v) + (inp.dataset.k.endsWith('size') || inp.dataset.k.endsWith('strokeW') ? 'px' : a === 'fade' ? '%' : '');
+      const L = curLayer();
+      if (a === 'fade' && L && L.fade && L.fade.on) { pushHistory('fade' + L.id + b); L.fade = { ...L.fade, [b]: v / 100 }; markDirty(); }
+      if (a === 'blend') { const cb = currentBlend(); if (cb) { cb.A.blendTo = { ...cb.A.blendTo, [b === 'steps' ? 'n' : 'acc']: v }; makeBlend(cb.A, cb.B, cb.A.blendTo.n, cb.A.blendTo.acc, true); return; } }
       markDirty(true);
     };
   });
@@ -210,6 +221,7 @@ UI.renderOpts = () => {
   o.querySelectorAll('[data-seg]').forEach(sg => sg.querySelectorAll('button').forEach(btn => btn.onclick = () => {
     const [a, b] = sg.dataset.seg.split('.'); let v = btn.dataset.v;
     if (v === 'true') v = true; else if (v === 'false') v = false; else if (!isNaN(+v) && v !== '') v = +v;
+    if (a === 'fade') { const L = curLayer(); if (L && L.fade && L.fade.on) { pushHistory(); L.fade = { ...L.fade, [b]: v }; markDirty(); } }
     S.opt[a][b] = v; if (a === 'crop') {
       if (b === 'target') S.opt.crop.userSet = true;
       if (b === 'target' && v === 'canvas' && Tools.cs) { Tools.cropCancel(); S.opt.crop.target = 'canvas'; S.tool = 'crop'; UI.renderTools(); }
@@ -224,6 +236,10 @@ function optAction(a) {
   const need = () => { if (!L || L.locked) { toast(L ? 'Layer is locked' : 'No layer'); return false; } return true; };
   switch (a) {
     case 'auto': S.opt.move.auto = !S.opt.move.auto; UI.renderOpts(); break;
+    case 'fadeFlip': if (L && L.fade) { pushHistory(); const f = L.fade; L.fade = { ...f, a0: f.a1, a1: f.a0 }; markDirty(); UI.renderOpts(); } break;
+    case 'fadeOff': if (L && L.fade) { pushHistory(); L.fade = { ...L.fade, on: false }; markDirty(); UI.renderOpts(); } break;
+    case 'blendRe': { const cb = currentBlend(); if (cb) makeBlend(cb.A, cb.B, cb.A.blendTo.n, cb.A.blendTo.acc); break; }
+    case 'blendOff': { const cb = currentBlend(); if (cb) removeBlend(cb.A); break; }
     case 'snap': S.opt.move.snap = S.opt.move.snap === false; toast(S.opt.move.snap ? 'Guides on: elements snap into line' : 'Guides off: move freely'); UI.renderOpts(); break;
     case 'fontPick': FontLib.open(L && L.type === 'text' ? L.font : S.opt.text.font, f => { S.opt.text.font = f; if (L && L.type === 'text' && !L.locked) { pushHistory('font' + L.id); L.font = f; markDirty(); } UI.renderOpts(); }); break;
     case 'pickColor': {
@@ -825,7 +841,7 @@ UI.openHelp = () => UI.openSheet('Shortcuts & Photoshop names', b => {
 function rotateCanvas(dir) {
   pushHistory();
   const W = S.doc.w, H = S.doc.h;
-  for (const L of S.doc.layers) {
+  for (const L of allLayers()) {
     const { x, y } = L;
     if (dir > 0) { L.x = H - y; L.y = x; } else { L.x = y; L.y = W - x; }
     L.rot += dir * 90;
@@ -836,7 +852,7 @@ function rotateCanvas(dir) {
 function flipCanvas(horiz) {
   pushHistory();
   const W = S.doc.w, H = S.doc.h;
-  for (const L of S.doc.layers) {
+  for (const L of allLayers()) {
     if (horiz) { L.x = W - L.x; L.sx *= -1; } else { L.y = H - L.y; L.sy *= -1; }
     L.rot = -L.rot;
   }
@@ -851,7 +867,7 @@ UI.openImageSize = () => UI.openSheet('Image size', b => {
     const nw = clamp(Math.round(+$('isW').value), 16, 8000), nh = clamp(Math.round(+$('isH').value), 16, 8000);
     pushHistory();
     const fx = nw / S.doc.w, fy = nh / S.doc.h;
-    for (const L of S.doc.layers) {
+    for (const L of allLayers()) {
       L.x *= fx; L.y *= fy;
       if (L.type === 'text') { L.size *= Math.min(fx, fy); L.outline *= Math.min(fx, fy); if (fx !== fy) { L.sx *= fx / Math.min(fx, fy); L.sy *= fy / Math.min(fx, fy); } }
       else { L.sx *= fx; L.sy *= fy; }
@@ -866,7 +882,7 @@ UI.openCanvasSize = () => UI.openSheet('Canvas size', b => {
     const nw = clamp(Math.round(+$('csW').value), 16, 8000), nh = clamp(Math.round(+$('csH').value), 16, 8000);
     pushHistory();
     const dx = (nw - S.doc.w) / 2, dy = (nh - S.doc.h) / 2;
-    for (const L of S.doc.layers) { L.x += dx; L.y += dy; }
+    for (const L of allLayers()) { L.x += dx; L.y += dy; }
     S.doc.w = nw; S.doc.h = nh; setSelection(null, true);
     UI.closeSheet(); fitView(); markDirty(); UI.refreshAll();
   };
@@ -1026,10 +1042,66 @@ UI.saveProject = async () => {
   if (!ok) toast('Saving files is not available here. Your work still autosaves in this browser.', 3200);
 };
 
+/* ---------- pages ---------- */
+UI.renderPageBar = () => {
+  let bar = $('pageBar');
+  if (!bar) {
+    bar = document.createElement('div'); bar.id = 'pageBar'; $('stage').appendChild(bar);
+    bar.innerHTML = `<button id="pgPrev" aria-label="Previous page"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button><button id="pgLbl" aria-label="All pages"></button><button id="pgNext" aria-label="Next page"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button><button id="pgAdd" aria-label="Add a page"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>`;
+    $('pgPrev').onclick = () => gotoPage(S.doc.page - 1);
+    $('pgNext').onclick = () => gotoPage(S.doc.page + 1);
+    $('pgLbl').onclick = () => sheetKind === 'pages' ? UI.closeSheet() : UI.openPages();
+    $('pgAdd').onclick = () => addPage(false);
+  }
+  if (!S.doc) return;
+  const n = pageCount(), i = S.doc.page;
+  $('pgLbl').innerHTML = `<svg viewBox="0 0 24 24"><rect x="4" y="3" width="12" height="15" rx="2"/><path d="M8 21h10a2 2 0 0 0 2-2V7"/></svg>${n > 1 ? `Page ${i + 1} / ${n}` : 'Page 1'}`;
+  $('pgPrev').hidden = $('pgNext').hidden = n < 2;
+  $('pgPrev').disabled = i === 0; $('pgNext').disabled = i === n - 1;
+};
+function pageThumb(i, max = 360) {
+  const k = Math.min(1, max / Math.max(S.doc.w, S.doc.h));
+  return withPage(i, () => renderExport(k, null));
+}
+UI.openPages = () => UI.openSheet('Pages', b => {
+  const n = pageCount();
+  b.innerHTML = `<div class="btns" style="margin-bottom:10px"><button class="btn pri" id="pgNew">+ Add blank page</button><button class="btn" id="pgDup">Duplicate this page</button></div>
+    <div class="pgGrid">${Array.from({ length: n }, (_, i) => `<div class="pgCard ${i === S.doc.page ? 'on' : ''}"><button class="pgTh" data-go="${i}" aria-label="Go to page ${i + 1}" style="aspect-ratio:${S.doc.w}/${S.doc.h}"></button>
+      <div class="pgRow"><b>${i + 1}</b><button data-mv="${i}:-1" ${i === 0 ? 'disabled' : ''} aria-label="Move page earlier"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button><button data-mv="${i}:1" ${i === n - 1 ? 'disabled' : ''} aria-label="Move page later"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button><button data-del="${i}" ${n < 2 ? 'disabled' : ''} aria-label="Delete page ${i + 1}"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button></div></div>`).join('')}</div>`;
+  // thumbnails after the sheet shows
+  setTimeout(() => b.querySelectorAll('[data-go]').forEach(t => { const c = pageThumb(+t.dataset.go); c.className = 'pgImg'; t.appendChild(c); }), 0);
+  $('pgNew').onclick = () => addPage(false); $('pgDup').onclick = () => addPage(true);
+  b.querySelectorAll('[data-go]').forEach(t => t.onclick = () => { gotoPage(+t.dataset.go); UI.closeSheet(); });
+  b.querySelectorAll('[data-mv]').forEach(t => t.onclick = () => { const [i, d] = t.dataset.mv.split(':').map(Number); movePage(i, d); });
+  b.querySelectorAll('[data-del]').forEach(t => t.onclick = () => { const i = +t.dataset.del; UI.confirm(`Delete page ${i + 1}? You can undo this.`, 'Delete', () => deletePage(i)); });
+}, 'pages');
+/* small PDF writer: one JPEG per page */
+function makePdf(jpegs, wPt, hPt) {
+  const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
+  const add = x => { const u = typeof x === 'string' ? enc.encode(x) : x; parts.push(u); len += u.length; };
+  const obj = (n, body) => { offs[n] = len; add(`${n} 0 obj\n`); body(); add('\nendobj\n'); };
+  add('%PDF-1.4\n%\xE2\xE3\n');
+  const N = jpegs.length, kids = jpegs.map((_, i) => `${3 + i * 3} 0 R`).join(' ');
+  obj(1, () => add('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => add(`<< /Type /Pages /Kids [${kids}] /Count ${N} >>`));
+  jpegs.forEach((j, i) => {
+    const p = 3 + i * 3, im = p + 1, ct = p + 2, cs = `q ${wPt} 0 0 ${hPt} 0 0 cm /Im0 Do Q`;
+    obj(p, () => add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] /Resources << /XObject << /Im0 ${im} 0 R >> >> /Contents ${ct} 0 R >>`));
+    obj(im, () => { add(`<< /Type /XObject /Subtype /Image /Width ${j.w} /Height ${j.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${j.bytes.length} >>\nstream\n`); add(j.bytes); add('\nendstream'); });
+    obj(ct, () => add(`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`));
+  });
+  const total = 3 + N * 3, xref = len;
+  add(`xref\n0 ${total}\n0000000000 65535 f \n`);
+  for (let n = 1; n < total; n++) add(String(offs[n]).padStart(10, '0') + ' 00000 n \n');
+  add(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
 /* ---------- export ---------- */
 UI.openExport = () => UI.openSheet('Export', b => {
   const st = UI.exp || (UI.exp = { fmt: 'png', q: 0.92, scale: 1 });
-  b.innerHTML = `<div class="row"><label>Format</label><select id="exF"><option value="png">PNG (best quality, transparency)</option><option value="jpeg">JPG (smaller file)</option><option value="webp">WebP</option></select></div>
+  const np = pageCount();
+  b.innerHTML = `${np > 1 ? `<div class="row"><label>Pages</label><select id="exP"><option value="cur">This page (${S.doc.page + 1})</option><option value="all">All ${np} pages</option></select></div>` : ''}<div class="row"><label>Format</label><select id="exF"><option value="png">PNG (best quality, transparency)</option><option value="jpeg">JPG (smaller file)</option><option value="webp">WebP</option><option value="pdf">PDF (all pages in one file)</option></select></div>
     ${slider('exQ', 'Quality', 10, 100, 1, Math.round(st.q * 100), '%')}
     <div class="row"><label>Scale</label><select id="exS"><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option></select></div>
     <div class="row"><label>File name</label><input type="text" id="exN" value="${esc(S.doc.name)}"></div>
@@ -1037,19 +1109,51 @@ UI.openExport = () => UI.openSheet('Export', b => {
     <div class="btns"><button class="btn pri" id="exGo">Save image</button><button class="btn" id="exSave">Save project</button></div>
     <div id="exPrev"></div>`;
   $('exF').value = st.fmt; $('exS').value = String(st.scale);
-  const info = () => { st.fmt = $('exF').value; st.scale = +$('exS').value; $('exInfo').textContent = `${Math.round(S.doc.w * st.scale)} × ${Math.round(S.doc.h * st.scale)} px`; $('exQ').closest('.row').style.display = st.fmt === 'png' ? 'none' : ''; };
+  if ($('exP')) $('exP').value = st.pages || 'cur';
+  const info = () => {
+    st.fmt = $('exF').value; st.scale = +$('exS').value; if ($('exP')) st.pages = $('exP').value;
+    const all = st.fmt === 'pdf' || st.pages === 'all';
+    $('exInfo').textContent = `${Math.round(S.doc.w * st.scale)} × ${Math.round(S.doc.h * st.scale)} px` + (np > 1 ? (st.fmt === 'pdf' ? ` · PDF with ${$('exP') && st.pages === 'cur' ? 1 : np} page${$('exP') && st.pages === 'cur' ? '' : 's'}` : all ? ` · ${np} files` : '') : '');
+    $('exQ').closest('.row').style.display = st.fmt === 'png' ? 'none' : '';
+    $('exGo').textContent = st.fmt === 'pdf' ? 'Save PDF' : all && np > 1 ? `Save ${np} images` : 'Save image';
+  };
+  if ($('exP')) $('exP').onchange = info;
   $('exF').onchange = info; $('exS').onchange = info; info();
   bindRange('exQ', v => st.q = v / 100, '%');
   $('exSave').onclick = () => UI.saveProject();
   $('exGo').onclick = async () => {
+    const label = $('exGo').textContent;
     $('exGo').textContent = 'Rendering…';
     await new Promise(r => setTimeout(r, 30));
+    const base = ($('exN').value.trim() || 'design').replace(/[^\w\- ]+/g, '');
+    const idx = np > 1 && (st.pages === 'all' || (st.fmt === 'pdf' && st.pages !== 'cur')) ? [...Array(np).keys()] : [S.doc.page];
+    if (st.fmt === 'pdf') {
+      const jp = [];
+      for (const i of idx) { const c = withPage(i, () => renderExport(st.scale, '#ffffff')); const bl = await new Promise(r => c.toBlob(r, 'image/jpeg', Math.max(0.6, st.q))); jp.push({ w: c.width, h: c.height, bytes: new Uint8Array(await bl.arrayBuffer()) }); }
+      const pdf = makePdf(jp, Math.round(S.doc.w * 0.75 * 100) / 100, Math.round(S.doc.h * 0.75 * 100) / 100);
+      $('exGo').textContent = label;
+      const ok = await saveBlob(pdf, base + '.pdf');
+      $('exPrev').innerHTML = `<p class="hint">${ok ? 'Saved' : 'Made'} a ${idx.length}-page PDF (${Math.round(pdf.size / 1024)} KB).</p>`;
+      return;
+    }
+    if (idx.length > 1) {
+      let ok = 0;
+      for (const i of idx) {
+        const c = withPage(i, () => renderExport(st.scale, st.fmt === 'jpeg' ? '#ffffff' : null));
+        const bl = await new Promise(r => c.toBlob(r, 'image/' + st.fmt, st.q));
+        if (await saveBlob(bl, `${base} - page ${i + 1}.${st.fmt === 'jpeg' ? 'jpg' : st.fmt}`)) ok++;
+        await new Promise(r => setTimeout(r, 350));
+      }
+      $('exGo').textContent = label;
+      $('exPrev').innerHTML = `<p class="hint">Saved ${ok} of ${idx.length} pages. If your phone only kept one, choose PDF to get every page in one file.</p>`;
+      return;
+    }
     const flat = st.fmt === 'jpeg' ? '#ffffff' : null;
     const out = renderExport(st.scale, flat);
     const type = 'image/' + st.fmt;
     const blob = await new Promise(r => out.toBlob(r, type, st.q));
     const name = ($('exN').value.trim() || 'design').replace(/[^\w\- ]+/g, '') + '.' + (st.fmt === 'jpeg' ? 'jpg' : st.fmt);
-    $('exGo').textContent = 'Save image';
+    $('exGo').textContent = label;
     const ok = await saveBlob(blob, name);
     const url = URL.createObjectURL(blob);
     $('exPrev').innerHTML = `<p class="hint">${ok ? 'Saved. ' : ''}You can also press and hold the image below to save or share it.</p><img src="${url}" alt="Exported design" style="width:100%;border-radius:10px;background:repeating-conic-gradient(#ccc 0 25%,#fff 0 50%) 0 0/16px 16px;user-select:auto;-webkit-user-select:auto;-webkit-touch-callout:default">`;
@@ -1337,7 +1441,8 @@ Adjust.open = key => {
 /* ---------- refresh ---------- */
 UI.refreshAll = () => {
   if (!S.doc) return;
-  UI.renderTop(); UI.renderSwatches(); UI.updateUndo(); UI.renderOpts();
+  UI.renderTop(); UI.renderSwatches(); UI.updateUndo(); UI.renderOpts(); UI.renderPageBar();
+  if (sheetKind === 'pages') UI.rerender();
   $('maskTag').style.display = S.editMask ? 'block' : 'none';
   if (sheetKind === 'layers' || sheetKind === 'props') UI.rerender();
   markDirty();
@@ -1569,6 +1674,7 @@ function layerAction(a, only) {
     case 'fx': UI.openFx(L); break;
     case 'recolor': UI.openRecolor(L); break;
     case 'persp': Tools.perspStart(L); break;
+    case 'blend2': { const ls = selLayers(); if (ls.length === 2) { const [a, b] = ls.sort((x, y) => S.doc.layers.indexOf(x) - S.doc.layers.indexOf(y)); makeBlend(a, b, S.opt.blend.steps, S.opt.blend.acc); UI.setTool('blend'); } break; }
     case 'adj': Adjust.openList(); break;
     case 'color': if (L && (L.type === 'text' || L.type === 'shape') && !L.locked) UI.pickLayerFill(L, () => { fgFromLayer(L); UI.renderOpts(); }); else optAction('pickColor'); break;
     case 'layers': UI.openLayers(); break;
@@ -1599,18 +1705,18 @@ const EL_ICONS = {
   pos: '<rect x="4" y="9" width="10" height="11" rx="1.5"/><path d="M9 9V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-5"/>', edit: '<path d="M4 7h10M4 12h16M4 17h7"/><circle cx="17" cy="7" r="2"/><circle cx="14" cy="17" r="2"/>',
   recolor: '<path d="M12 3c3.5 4.2 6 7.4 6 10.5a6 6 0 0 1-12 0C6 10.4 8.5 7.2 12 3Z"/><path d="M9 14a3 3 0 0 0 3 3"/>', crop: '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>',
   cut: '<path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="4"/>', persp: '<path d="M7 5h10l4 14H3z"/><path d="M12 5v14M5 12h14" opacity=".5"/>',
-  text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>', font: '<path d="M4 20 10 4h1l6 16M6.5 14h8"/>', size: '<path d="M3 7V5h10v2M8 5v14M14 12h7M17.5 12v7"/>'
+  text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>', fade: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16M14 4v16M19 4v16" stroke-dasharray="2 2.2"/>', font: '<path d="M4 20 10 4h1l6 16M6.5 14h8"/>', size: '<path d="M3 7V5h10v2M8 5v14M14 12h7M17.5 12v7"/>'
 };
 function elItems(L) {
   const it = [];
   if (L.type === 'shape') {
     it.push(['color', 'Color'], ['border', 'Border']);
     if (CORNER_KINDS.includes(L.kind)) it.push(['corners', 'Corners']);
-    it.push(['alpha', 'Transparency'], ['shape', 'Shape'], ['fx', 'Effects'], ['persp', 'Perspective'], ['flip', 'Flip'], ['pos', 'Position']);
+    it.push(['alpha', 'Transparency'], ['fade', 'Fade'], ['shape', 'Shape'], ['fx', 'Effects'], ['persp', 'Perspective'], ['flip', 'Flip'], ['pos', 'Position']);
   } else if (L.type === 'text') {
-    it.push(['text', 'Edit'], ['font', 'Font'], ['color', 'Color'], ['alpha', 'Transparency'], ['fx', 'Effects'], ['persp', 'Perspective'], ['flip', 'Flip'], ['pos', 'Position']);
+    it.push(['text', 'Edit'], ['font', 'Font'], ['color', 'Color'], ['alpha', 'Transparency'], ['fade', 'Fade'], ['fx', 'Effects'], ['persp', 'Perspective'], ['flip', 'Flip'], ['pos', 'Position']);
   } else {
-    it.push(['edit', 'Edit'], ['recolor', 'Color'], ['crop', 'Crop'], ['cut', 'Remove BG'], ['persp', 'Perspective'], ['alpha', 'Transparency'], ['fx', 'Effects'], ['flip', 'Flip'], ['pos', 'Position']);
+    it.push(['edit', 'Edit'], ['recolor', 'Color'], ['crop', 'Crop'], ['cut', 'Remove BG'], ['persp', 'Perspective'], ['alpha', 'Transparency'], ['fade', 'Fade'], ['fx', 'Effects'], ['flip', 'Flip'], ['pos', 'Position']);
   }
   return it;
 }
@@ -1644,6 +1750,7 @@ function elAction(k) {
     case 'crop': Tools.cropStart(L); break;
     case 'cut': Cutout.run(L); break;
     case 'persp': Tools.perspStart(L); break;
+    case 'fade': UI.setTool('fade'); break;
     case 'text': UI.openText(L); break;
     case 'font': FontLib.open(L.font, f => { pushHistory('font' + L.id); L.font = f; S.opt.text.font = f; markDirty(); }); break;
   }
@@ -1786,6 +1893,7 @@ UI.openCtxMenu = (x, y, fromBar) => {
   if (L) {
     const ls = selLayers(), many = ls.length > 1, grouped = many && ls.every(l => l.group && l.group === ls[0].group);
     h += many && !grouped ? it('group', 'Group', 'Ctrl+G') : grouped ? it('ungroup', 'Ungroup', 'Ctrl+Shift+G') : '';
+    if (ls.length === 2 && !ls.some(l => l.bstep)) h += it('blend2', 'Blend these two');
     h += it('selmulti', 'Select multiple') + '<hr>';
     h += it('copy', 'Copy', 'Ctrl+C') + it('paste', 'Paste', 'Ctrl+V') + it('dup', 'Duplicate', 'Ctrl+J') + it('del', 'Delete', 'Del', 'dan') + '<hr>';
     h += it('front', 'Bring to front', 'Ctrl+Shift+]') + it('fwd', 'Bring forward', 'Ctrl+]') + it('back', 'Send backward', 'Ctrl+[') + it('bottom', 'Send to back', 'Ctrl+Shift+[') + '<hr>';

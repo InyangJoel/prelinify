@@ -37,6 +37,8 @@ const S = {
     clone: { size: 40, hard: 0.6, opacity: 1 },
     dodge: { size: 50, mode: 'dodge', strength: 0.3 },
     blurtool: { size: 60, hard: 0.4, strength: 8, mode: 'blur', opacity: 1 },
+    fade: { type: 'linear', a0: 100, a1: 0 },
+    blend: { steps: 10, acc: 0 },
     fill: { tol: 32, contiguous: true, allLayers: false },
     grad: { type: 'linear', mode: 'custom' },
     select: { shape: 'rect', op: 'new' },
@@ -98,7 +100,7 @@ function shapeLayer(kind, w, h, x, y) {
 
 /* ---------- document ---------- */
 function newDocument(w, h, bgColor, name) {
-  S.doc = { w, h, name: name || 'Untitled', layers: [], selId: null };
+  S.doc = { w, h, name: name || 'Untitled', layers: [], selId: null, pages: [{ id: newId(), layers: null }], page: 0 };
   S.sel = null; S.selEdge = null; S.editMask = false;
   S.history = []; S.future = [];
   const bg = rasterLayer('Background');
@@ -110,6 +112,71 @@ function newDocument(w, h, bgColor, name) {
 }
 
 const curLayer = () => S.doc && S.doc.layers.find(l => l.id === S.doc.selId);
+
+/* ---------- pages (Canva style) ----------
+   All pages share the design's size. The current page's layers live in S.doc.layers;
+   the others are kept in S.doc.pages[i].layers (the current entry holds null). */
+function ensurePages() { if (S.doc && !S.doc.pages) { S.doc.pages = [{ id: newId(), layers: null }]; S.doc.page = 0; } }
+function pageCount() { ensurePages(); return S.doc.pages.length; }
+function pageLayers(i) { ensurePages(); return i === S.doc.page ? S.doc.layers : S.doc.pages[i].layers; }
+function allLayers() { ensurePages(); return S.doc.pages.flatMap((p, i) => pageLayers(i)); }
+function endSessions() {
+  if (typeof Tools === 'undefined') return;
+  if (Tools.cs) Tools.cropDone(); if (Tools.ps) Tools.perspDone();
+}
+function loadPage(i) {
+  const P = S.doc.pages;
+  if (S.doc.page !== i) { P[S.doc.page].layers = S.doc.layers; S.doc.layers = P[i].layers; P[i].layers = null; S.doc.page = i; }
+  const top = S.doc.layers[S.doc.layers.length - 1];
+  S.doc.selId = top ? top.id : null;
+  if (typeof Tools !== 'undefined') Tools.multi.clear();
+  S.editMask = false; setSelection(null, true);
+}
+function gotoPage(i) {
+  ensurePages(); endSessions();
+  i = clamp(i, 0, S.doc.pages.length - 1);
+  if (i === S.doc.page) return;
+  loadPage(i); markDirty(); UI.refreshAll(); scheduleAutosave();
+}
+function copyLayerNewId(L) { const o = snapLayer(L); o.id = newId(); o.fx = JSON.parse(JSON.stringify(L.fx)); return o; }
+function addPage(dup) {
+  ensurePages(); endSessions(); pushHistory();
+  let layers;
+  if (dup) {
+    const map = {}, ids = {}; layers = S.doc.layers.map(L => { const o = copyLayerNewId(L); ids[L.id] = o.id; if (L.group) o.group = map[L.group] || (map[L.group] = 'G' + newId()); return o; });
+    for (const o of layers) { if (o.bstep) o.bstep = { ...o.bstep, a: ids[o.bstep.a], b: ids[o.bstep.b] }; if (o.blendTo) o.blendTo = { ...o.blendTo, b: ids[o.blendTo.b] }; }
+  } else {
+    const bg = rasterLayer('Background'); const c = ctxOf(bg.canvas); c.fillStyle = '#ffffff'; c.fillRect(0, 0, S.doc.w, S.doc.h); layers = [bg];
+  }
+  const at = S.doc.page + 1;
+  S.doc.pages.splice(at, 0, { id: newId(), layers });
+  loadPage(at); markDirty(); UI.refreshAll();
+  toast(`Page ${at + 1} of ${S.doc.pages.length}`);
+}
+function deletePage(i) {
+  ensurePages(); endSessions();
+  if (S.doc.pages.length < 2) { toast('A design needs at least one page'); return; }
+  pushHistory();
+  if (i === S.doc.page) loadPage(i === 0 ? 1 : i - 1);
+  const keepId = S.doc.pages[S.doc.page].id;
+  S.doc.pages.splice(i, 1);
+  S.doc.page = S.doc.pages.findIndex(p => p.id === keepId);
+  markDirty(); UI.refreshAll(); toast('Page deleted');
+}
+function movePage(i, dir) {
+  ensurePages();
+  const j = i + dir; if (j < 0 || j >= S.doc.pages.length) return;
+  pushHistory();
+  const keepId = S.doc.pages[S.doc.page].id, P = S.doc.pages;
+  [P[i], P[j]] = [P[j], P[i]];
+  S.doc.page = P.findIndex(p => p.id === keepId);
+  markDirty(); UI.refreshAll();
+}
+/* render any page (for thumbnails and export) */
+function withPage(i, fn) {
+  const keep = S.doc.layers; S.doc.layers = pageLayers(i);
+  try { return fn(); } finally { S.doc.layers = keep; }
+}
 const layerIndex = L => S.doc.layers.indexOf(L);
 
 /* intrinsic content size, centered at origin in local space */
@@ -325,6 +392,14 @@ function recolorInto(src, out, r) {
   ox.save(); ox.globalAlpha = amt; ox.globalCompositeOperation = 'source-atop'; ox.drawImage(t, 0, 0); ox.restore();
   return out;
 }
+/* Fade to transparent (CorelDRAW's Transparency tool). L.fade = { on, type: 'linear'|'radial', x0,y0,x1,y1 (fractions of the layer box, -0.5..0.5), a0, a1 (opacity 0..1 at start/end) } */
+function applyFade(x, L) {
+  const f = L.fade, s = layerSize(L), p0 = [f.x0 * s.w, f.y0 * s.h], p1 = [f.x1 * s.w, f.y1 * s.h];
+  const g = f.type === 'radial' ? x.createRadialGradient(p0[0], p0[1], 0, p0[0], p0[1], Math.max(1, Math.hypot(p1[0] - p0[0], p1[1] - p0[1]))) : x.createLinearGradient(p0[0], p0[1], p1[0], p1[1]);
+  g.addColorStop(0, `rgba(0,0,0,${clamp(f.a0 ?? 1, 0, 1)})`); g.addColorStop(1, `rgba(0,0,0,${clamp(f.a1 ?? 0, 0, 1)})`);
+  x.save(); x.globalCompositeOperation = 'destination-in'; x.fillStyle = g;
+  const m = Math.max(s.w, s.h) * 2; x.fillRect(-m, -m, m * 2, m * 2); x.restore();
+}
 function recoloredCanvas(L) {
   const key = JSON.stringify(L.recolor), c = L._recolor;
   if (c && c.src === L.canvas && c.key === key) return c.out;
@@ -356,6 +431,7 @@ function layerImage(L, slot, W, H, withFx = true) {
     x.drawImage(L.mask, -L.mask.width / 2, -L.mask.height / 2);
     x.globalCompositeOperation = 'source-over';
   }
+  if (L.fade && L.fade.on) applyFade(x, L);
   x.setTransform(1, 0, 0, 1, 0, 0);
   if (L.type !== 'raster' && L.recolor && L.recolor.on) recolorInto(c, c, L.recolor);
   if (!withFx || !hasFx(L)) return c;
@@ -416,7 +492,7 @@ function compositeInto(tctx, W, H, opts = {}) {
     for (let j = i + 1; j < layers.length && layers[j].clip; j++) clips.push(layers[j]);
     if (!L.visible || L._cropHide) continue;
     const visClips = clips.filter(c => c.visible);
-    if (!visClips.length && !(L.mask && L.maskOn) && !hasFx(L)) {
+    if (!visClips.length && !(L.mask && L.maskOn) && !hasFx(L) && !(L.fade && L.fade.on) && !(L.type !== 'raster' && L.recolor && L.recolor.on)) {
       // fast path
       tctx.save();
       tctx.globalAlpha = L.opacity; tctx.globalCompositeOperation = L.blend;
@@ -497,14 +573,19 @@ function snapLayer(L) {
   return o;
 }
 function snapshot() {
+  ensurePages();
   return {
     w: S.doc.w, h: S.doc.h, selId: S.doc.selId,
-    layers: S.doc.layers.map(snapLayer), sel: S.sel
+    layers: S.doc.layers.map(snapLayer), sel: S.sel,
+    page: S.doc.page, pages: S.doc.pages.map((p, i) => ({ id: p.id, layers: i === S.doc.page ? null : p.layers.map(snapLayer) }))
   };
 }
 function restore(sn) {
+  const un = l => { const o = Object.assign({}, l); o.fx = JSON.parse(JSON.stringify(l.fx)); return o; };
   S.doc.w = sn.w; S.doc.h = sn.h; S.doc.selId = sn.selId;
-  S.doc.layers = sn.layers.map(l => { const o = Object.assign({}, l); o.fx = JSON.parse(JSON.stringify(l.fx)); return o; });
+  S.doc.layers = sn.layers.map(un);
+  if (sn.pages) { S.doc.pages = sn.pages.map(p => ({ id: p.id, layers: p.layers ? p.layers.map(un) : null })); S.doc.page = sn.page; }
+  if (typeof Tools !== 'undefined') Tools.multi.clear();
   setSelection(sn.sel, true);
 }
 /* call BEFORE mutating. key coalesces rapid slider changes */
@@ -864,8 +945,14 @@ async function deleteProjectFromStore(id) {
 
 /* ---------- serialize ---------- */
 async function serializeDoc() {
+  ensurePages();
+  const pages = [];
+  for (let i = 0; i < S.doc.pages.length; i++) pages.push({ id: S.doc.pages[i].id, layers: i === 0 ? undefined : serLayers(pageLayers(i)) });
+  return JSON.stringify({ app: 'prelinify', v: 2, name: S.doc.name, w: S.doc.w, h: S.doc.h, selId: S.doc.selId, pid: S.doc.pid || null, fg: S.fg, bg: S.bg, layers: serLayers(pageLayers(0)), pages, page: S.doc.page, savedAt: Date.now() });
+}
+function serLayers(src) {
   const layers = [];
-  for (const L of S.doc.layers) {
+  for (const L of src) {
     const o = snapLayer(L);
     delete o.canvas; delete o.mask; delete o._matte; delete o._hints; delete o._aiMatte; delete o._baseMatte; delete o._origCanvas;
     delete o.cropSrc; delete o.cropSrcMask; delete o._cropHide; delete o._recolor;
@@ -875,7 +962,7 @@ async function serializeDoc() {
     if (L.mask) o.mask = L.mask.toDataURL('image/png');
     layers.push(o);
   }
-  return JSON.stringify({ app: 'prelinify', v: 2, name: S.doc.name, w: S.doc.w, h: S.doc.h, selId: S.doc.selId, pid: S.doc.pid || null, fg: S.fg, bg: S.bg, layers, savedAt: Date.now() });
+  return layers;
 }
 function loadImg(src) {
   return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
@@ -883,16 +970,24 @@ function loadImg(src) {
 async function deserializeDoc(json) {
   const d = typeof json === 'string' ? JSON.parse(json) : json;
   if (!d || (d.app !== 'prelinify' && d.app !== 'lumen-studio')) throw new Error('Not a Prelinify project');
-  const layers = [];
-  for (const o of d.layers) {
-    const L = Object.assign({}, o);
-    if (o.canvas) { const im = await loadImg(o.canvas); L.canvas = mkCanvas(im.width, im.height); L.canvas.getContext('2d').drawImage(im, 0, 0); }
-    if (o.mask) { const im = await loadImg(o.mask); L.mask = mkCanvas(im.width, im.height); L.mask.getContext('2d').drawImage(im, 0, 0); }
-    else L.mask = null;
-    for (const k of ['cropSrc', 'cropSrcMask']) if (o[k]) { const im = await loadImg(o[k]); L[k] = mkCanvas(im.width, im.height); L[k].getContext('2d').drawImage(im, 0, 0); }
-    layers.push(L);
-  }
-  S.doc = { w: d.w, h: d.h, name: d.name || 'Untitled', layers, selId: d.selId || layers[layers.length - 1].id, pid: d.pid || null };
+  const loadLayers = async list => {
+    const layers = [];
+    for (const o of list) {
+      const L = Object.assign({}, o);
+      if (o.canvas) { const im = await loadImg(o.canvas); L.canvas = mkCanvas(im.width, im.height); L.canvas.getContext('2d').drawImage(im, 0, 0); }
+      if (o.mask) { const im = await loadImg(o.mask); L.mask = mkCanvas(im.width, im.height); L.mask.getContext('2d').drawImage(im, 0, 0); }
+      else L.mask = null;
+      for (const k of ['cropSrc', 'cropSrcMask']) if (o[k]) { const im = await loadImg(o[k]); L[k] = mkCanvas(im.width, im.height); L[k].getContext('2d').drawImage(im, 0, 0); }
+      layers.push(L);
+    }
+    return layers;
+  };
+  const first = await loadLayers(d.layers);
+  const pages = [{ id: (d.pages && d.pages[0] && d.pages[0].id) || newId(), layers: first }];
+  if (Array.isArray(d.pages)) for (let i = 1; i < d.pages.length; i++) pages.push({ id: d.pages[i].id || newId(), layers: await loadLayers(d.pages[i].layers || []) });
+  const cur = clamp(d.page || 0, 0, pages.length - 1), layers = pages[cur].layers;
+  pages[cur].layers = null;
+  S.doc = { w: d.w, h: d.h, name: d.name || 'Untitled', layers, selId: layers.some(l => l.id === d.selId) ? d.selId : (layers[layers.length - 1] || {}).id, pid: d.pid || null, pages, page: cur };
   if (!(d.v >= 2)) for (const L of layers) if (L.mask) {
     const old = L.mask, sz = maskSizeFor(L), m = mkCanvas(sz.w, sz.h), mx = m.getContext('2d');
     mx.setTransform(maskMatrix(L, sz).inverse()); mx.drawImage(old, 0, 0); L.mask = m;
