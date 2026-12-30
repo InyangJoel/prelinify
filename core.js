@@ -44,7 +44,7 @@ const S = {
     text: { font: 'Anton', size: 120 },
     crop: { ratio: 0, target: 'layer' },
     eyedrop: { all: true },
-    move: { auto: true }
+    move: { auto: true, snap: true }
   }
 };
 

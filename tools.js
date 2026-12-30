@@ -493,7 +493,12 @@ function toolMove(sp, p, e) {
   if (d.kind === 'hint') { const q = docToLocal(d.L, p.x, p.y); Cutout.paintHint(d.L, d.last, q); d.last = q; return; }
   if (d.kind === 'pan') { S.view.px = d.px + sp.x - d.sx; S.view.py = d.py + sp.y - d.sy; markDirty(true); return; }
   if (d.kind === 'pick') { pickColor(p); return; }
-  if (d.kind === 'gmove') { const dx = p.x - d.p0.x, dy = p.y - d.p0.y; for (const o of d.orig) { o.l.x = o.x + dx; o.l.y = o.y + dy; } markDirty(); return; }
+  if (d.kind === 'gmove') {
+    let dx = p.x - d.p0.x, dy = p.y - d.p0.y;
+    if (!d.box0) { for (const o of d.orig) { o.l.x = o.x; o.l.y = o.y; } d.box0 = selBox(d.orig.map(o => o.l)); }
+    const s = smartSnap(d, d.box0, dx, dy, d.orig.map(o => o.l), e); dx += s.dx; dy += s.dy;
+    for (const o of d.orig) { o.l.x = o.x + dx; o.l.y = o.y + dy; } markDirty(); return;
+  }
   if (d.kind === 'gscale') {
     const f = Math.max(0.02, Math.hypot(sp.x - d.cS.x, sp.y - d.cS.y) / Math.max(1, d.d0));
     for (const o of d.orig) { o.l.x = d.c.x + (o.x - d.c.x) * f; o.l.y = d.c.y + (o.y - d.c.y) * f; o.l.sx = o.sx * f; o.l.sy = o.sy * f; }
@@ -508,11 +513,10 @@ function toolMove(sp, p, e) {
   }
   if (d.kind === 'move') {
     let nx = d.x + p.x - d.p0.x, ny = d.y + p.y - d.p0.y;
-    // snapping to canvas center
-    const snap = 8 / S.view.zoom;
-    D.guides = [];
-    if (Math.abs(nx - S.doc.w / 2) < snap) { nx = S.doc.w / 2; D.guides.push('v'); }
-    if (Math.abs(ny - S.doc.h / 2) < snap) { ny = S.doc.h / 2; D.guides.push('h'); }
+    if (!d.maskMove) {
+      if (!d.box0) { const x = d.L.x, y = d.L.y; d.L.x = d.x; d.L.y = d.y; d.box0 = selBox([d.L]); d.L.x = x; d.L.y = y; }
+      const s = smartSnap(d, d.box0, nx - d.x, ny - d.y, [d.L], e); nx += s.dx; ny += s.dy;
+    }
     d.L.x = nx; d.L.y = ny; markDirty(); return;
   }
   if (d.kind === 'scale') {
@@ -879,13 +883,7 @@ Tools.overlay = function (c) {
     }
     c.restore();
   }
-  if (D.guides && D.guides.length) {
-    c.save(); c.strokeStyle = '#ff3d9a'; c.lineWidth = 1;
-    const a = toScreen(0, 0), b = toScreen(S.doc.w, S.doc.h);
-    if (D.guides.includes('v')) { c.beginPath(); c.moveTo((a.x + b.x) / 2, a.y); c.lineTo((a.x + b.x) / 2, b.y); c.stroke(); }
-    if (D.guides.includes('h')) { c.beginPath(); c.moveTo(a.x, (a.y + b.y) / 2); c.lineTo(b.x, (a.y + b.y) / 2); c.stroke(); }
-    c.restore();
-  }
+  if (D.guides && D.guides.length) drawGuides(c, D.guides);
   const d = D.drag;
   c.save(); c.setLineDash([5, 4]); c.lineWidth = 1.2; c.strokeStyle = '#fff';
   if (d && d.kind === 'marquee') {
@@ -1428,5 +1426,59 @@ function psOverlay(c) {
   const qs = ps.q.map(p => toScreen(p.x, p.y));
   c.save(); c.strokeStyle = '#f2542d'; c.lineWidth = 1.5; c.beginPath(); qs.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); c.stroke();
   for (const p of qs) { c.beginPath(); c.arc(p.x, p.y, 10, 0, 7); c.fillStyle = '#fff'; c.fill(); c.lineWidth = 3; c.stroke(); }
+  c.restore();
+}
+
+
+/* =========================================================
+   Smart guides (Canva style): while moving, the element's edges and
+   center snap to the page's edges and center lines and to other elements,
+   and pink dashed lines show what lines up. Hold Alt to move freely.
+   ========================================================= */
+function snapTargets(moving) {
+  const W = S.doc.w, H = S.doc.h, skip = new Set(moving), xs = [], ys = [];
+  for (const v of [0, W / 2, W]) xs.push({ v, a: 0, b: H, page: true, mid: v === W / 2 });
+  for (const v of [0, H / 2, H]) ys.push({ v, a: 0, b: W, page: true, mid: v === H / 2 });
+  for (const l of S.doc.layers) {
+    if (skip.has(l) || !l.visible || l._cropHide) continue;
+    const b = selBox([l]);
+    if (b.x1 - b.x0 >= W - 1 && b.y1 - b.y0 >= H - 1 && b.x0 <= 1 && b.y0 <= 1) continue; // full-page backgrounds = page lines
+    for (const v of [b.x0, b.cx, b.x1]) xs.push({ v, a: b.y0, b: b.y1, mid: v === b.cx });
+    for (const v of [b.y0, b.cy, b.y1]) ys.push({ v, a: b.x0, b: b.x1, mid: v === b.cy });
+  }
+  return { xs, ys };
+}
+/* returns the extra shift that snaps; sets Tools.guides to the lines to draw */
+function smartSnap(d, box0, dx, dy, moving, e) {
+  Tools.guides = [];
+  if (S.opt.move.snap === false || (e && e.altKey)) return { dx: 0, dy: 0 };
+  if (!d.tg) d.tg = snapTargets(moving);
+  const thr = 7 / S.view.zoom, b = { x0: box0.x0 + dx, x1: box0.x1 + dx, cx: box0.cx + dx, y0: box0.y0 + dy, y1: box0.y1 + dy, cy: box0.cy + dy };
+  const best = (ms, ts) => { let o = null; for (const m of ms) for (const t of ts) { const k = t.v - m; if (Math.abs(k) < thr && (!o || Math.abs(k) < Math.abs(o) - 1e-9)) o = k; } return o; };
+  const ox = best([b.x0, b.cx, b.x1], d.tg.xs), oy = best([b.y0, b.cy, b.y1], d.tg.ys);
+  const sx = ox ?? 0, sy = oy ?? 0;
+  const f = { x0: b.x0 + sx, x1: b.x1 + sx, cx: b.cx + sx, y0: b.y0 + sy, y1: b.y1 + sy, cy: b.cy + sy };
+  const seen = new Set();
+  if (ox !== null) for (const t of d.tg.xs) for (const m of [f.x0, f.cx, f.x1]) if (Math.abs(t.v - m) < 0.01) {
+    const key = 'v' + t.v.toFixed(1) + (t.page ? 'p' : ''); if (seen.has(key)) continue; seen.add(key);
+    Tools.guides.push({ v: true, at: t.v, a: t.page ? 0 : Math.min(t.a, f.y0), b: t.page ? S.doc.h : Math.max(t.b, f.y1), page: t.page, mid: t.mid });
+  }
+  if (oy !== null) for (const t of d.tg.ys) for (const m of [f.y0, f.cy, f.y1]) if (Math.abs(t.v - m) < 0.01) {
+    const key = 'h' + t.v.toFixed(1) + (t.page ? 'p' : ''); if (seen.has(key)) continue; seen.add(key);
+    Tools.guides.push({ v: false, at: t.v, a: t.page ? 0 : Math.min(t.a, f.x0), b: t.page ? S.doc.w : Math.max(t.b, f.x1), page: t.page, mid: t.mid });
+  }
+  if (Tools.guides.length && !d.buzzed && navigator.vibrate) { try { navigator.vibrate(8); } catch (_) {} d.buzzed = true; }
+  if (!Tools.guides.length) d.buzzed = false;
+  return { dx: sx, dy: sy };
+}
+function drawGuides(c, gs) {
+  c.save(); c.strokeStyle = '#ff2e93'; c.lineWidth = 1.5; c.setLineDash([6, 4]);
+  c.shadowColor = 'rgba(255,255,255,.9)'; c.shadowBlur = 2;
+  for (const g of gs) {
+    if (typeof g === 'string') continue;
+    const p = g.v ? toScreen(g.at, g.a) : toScreen(g.a, g.at), q = g.v ? toScreen(g.at, g.b) : toScreen(g.b, g.at);
+    if (!g.page) { const ext = 18; if (g.v) { p.y -= ext; q.y += ext; } else { p.x -= ext; q.x += ext; } }
+    c.lineDashOffset = 0; c.beginPath(); c.moveTo(Math.round(p.x) + 0.5, Math.round(p.y) + 0.5); c.lineTo(Math.round(q.x) + 0.5, Math.round(q.y) + 0.5); c.stroke();
+  }
   c.restore();
 }

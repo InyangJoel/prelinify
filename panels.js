@@ -1,7 +1,7 @@
 /* Prelinify — UI panels, adjustments, file handling */
 'use strict';
 
-const APP_VERSION = '22 (29 Dec 2026)';
+const APP_VERSION = '23 (30 Dec 2026)';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sv = p => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const I2 = {
@@ -151,7 +151,7 @@ UI.renderOpts = () => {
   const lc = colorTarget(L) ? layerFillCss(L) : null;
   if (t !== 'hand' && t !== 'crop' && t !== 'blurtool') h += `<label>${lc ? (L.type === 'shape' ? 'Shape fill' : L.type === 'text' ? 'Text color' : 'Layer color') : t === 'shape' ? 'Fill' : 'Color'}<button class="cchip" id="optChip" data-act="pickColor" style="background:${lc || (S.fgGrad ? gradCss(S.fgGrad) : S.fg)}" aria-label="Pick color"></button></label>`;
   if (t === 'move') {
-    h += `<button class="pill pri" data-act="addImg">+ Photo</button><button class="pill ${O.move.auto ? 'on' : ''}" data-act="auto">Auto-select</button>
+    h += `<button class="pill pri" data-act="addImg">+ Photo</button><button class="pill ${O.move.auto ? 'on' : ''}" data-act="auto">Auto-select</button><button class="pill ${O.move.snap !== false ? 'on' : ''}" data-act="snap" title="Snap to guides (hold Alt to move freely)">Guides</button>
       <button class="pill" data-act="props">Transform…</button>
       <button class="pill" data-act="flipH">Flip H</button><button class="pill" data-act="flipV">Flip V</button>
       <button class="pill" data-act="alignC">Center</button><button class="pill" data-act="reset">Reset size</button><button class="pill" data-act="delLayer">Delete layer</button>`;
@@ -224,6 +224,7 @@ function optAction(a) {
   const need = () => { if (!L || L.locked) { toast(L ? 'Layer is locked' : 'No layer'); return false; } return true; };
   switch (a) {
     case 'auto': S.opt.move.auto = !S.opt.move.auto; UI.renderOpts(); break;
+    case 'snap': S.opt.move.snap = S.opt.move.snap === false; toast(S.opt.move.snap ? 'Guides on: elements snap into line' : 'Guides off: move freely'); UI.renderOpts(); break;
     case 'fontPick': FontLib.open(L && L.type === 'text' ? L.font : S.opt.text.font, f => { S.opt.text.font = f; if (L && L.type === 'text' && !L.locked) { pushHistory('font' + L.id); L.font = f; markDirty(); } UI.renderOpts(); }); break;
     case 'pickColor': {
       const tl = colorTarget(L) ? L : null;
